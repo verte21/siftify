@@ -17,7 +17,7 @@ echo "==> 2/3 Installing basal[mlx] (Apple Silicon Metal / MLX engine)..."
 
 echo "==> 3/3 Compiling native macOS FileXRay (Apple Vision + PDFKit + Spotlight)..."
 mkdir -p bin
-swiftc -O swift/FileXRay.swift -o bin/file-xray
+swiftc -O -parse-as-library macos/Sources/SiftifyCore/HardwareRuntimeProfile.swift macos/Sources/SiftifyCore/FileXRayModels.swift macos/Sources/SiftifyCore/ZipArchiveReader.swift macos/Sources/SiftifyCore/FileXRayExtractor.swift swift/FileXRay.swift -o bin/file-xray
 
 echo ""
 echo "✓ Setup complete!"

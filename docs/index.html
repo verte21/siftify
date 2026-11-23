@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Siftify — 100% Offline macOS File &amp; Folder Organizer</title>
+  <meta name="description" content="Organize cluttered macOS folders into your own directories privately on Apple Silicon. Powered by Apple Vision OCR, PDFKit, Spotlight provenance, and local Metal AI — zero cloud uploads.">
+  <link rel="icon" type="image/png" href="assets/app-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-title" class="skip-link visually-hidden">Skip to main content</a>
+  <div id="copy-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <header class="site-header">
+    <div class="container">
+      <div class="header-bar">
+        <a href="#" class="brand-link">
+          <img src="assets/app-icon.png" alt="" width="32" height="32" class="brand-icon">
+          <span>Siftify</span>
+          <span class="offline-pill">
+            <span class="status-dot" aria-hidden="true"></span>
+            100% On-Device · Apple Silicon
+          </span>
+        </a>
+
+        <nav class="primary-nav" aria-label="Primary">
+          <ul>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#safety">Safety</a></li>
+            <li><a href="#install">Install</a></li>
+            <li><a href="#faq">FAQ</a></li>
+            <li><a href="https://github.com/verte21/siftify">GitHub</a></li>
+            <li>
+              <a
+                href="https://github.com/verte21/siftify/releases/latest/download/Siftify-macOS-arm64.dmg"
+                class="nav-cta"
+              >
+                Download DMG
+              </a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <p class="hero-eyebrow">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          Zero Cloud Uploads · macOS 14+ (M1 / M2 / M3 / M4)
+        </p>
+
+        <h1 id="main-title" tabindex="-1">
+          Calm, private folder sorting <span class="gradient-text">right on your Mac.</span>
+        </h1>
+
+        <p class="hero-lead">
+          Siftify reads inside PDFs, screenshots, invoices, archives, and RC hobby files using Apple Vision &amp; local Apple Silicon Metal — then previews clean moves into the exact folders you choose, with 1-click Undo.
+        </p>
+
+        <div class="cta-cluster">
+          <a
+            href="https://github.com/verte21/siftify/releases/latest/download/Siftify-macOS-arm64.dmg"
+            class="btn-primary"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Download Siftify for macOS (.dmg)
+          </a>
+
+          <a href="https://github.com/verte21/siftify" class="btn-secondary">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11.02 11.02 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"></path>
+            </svg>
+            View Source on GitHub
+          </a>
+        </div>
+
+        <p class="release-meta">
+          v0.4.0 · Universal Apple Silicon (<code>arm64</code>) · 13 MB installer · SHA-256 <code>3495878ffc57…7d5dac</code>
+        </p>
+
+        <div class="hero-showcase">
+          <figure class="showcase-frame">
+            <img
+              src="screenshots/siftify-glass.png"
+              alt="Siftify Liquid Glass review window showing grouped folder stacks, confidence presets, Keeping Safe in Place strip, and Organize button on macOS"
+              width="1960"
+              height="1724"
+              fetchpriority="high"
+            >
+            <figcaption>
+              Preview every folder stack before a single file moves — adjust carefulness in 0 ms, inspect individual files, or route directly into your own Mac folders.
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Reads what a file actually is — not just its filename</h2>
+          <p>
+            Generic <code>IMG_4821.png</code> screenshots and <code>scan_004.pdf</code> downloads carry zero clues in their names. Siftify inspects real content and provenance locally on your Mac.
+          </p>
+        </div>
+
+        <ul class="features-grid" role="list">
+          <li class="glass-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+            </div>
+            <h3>Deep X-Ray Extraction</h3>
+            <p>
+              Combines Apple Vision OCR on images &amp; scanned PDFs, PDFKit text, Office/EPUB/iWork previews, Spotlight <code>kMDItemWhereFroms</code> download URLs, archive manifests, 3D <code>.stl</code> headers, and Betaflight Blackbox <code>.bbl</code> logs.
+            </p>
+          </li>
+
+          <li class="glass-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                <line x1="12" y1="11" x2="12" y2="17"></line>
+                <line x1="9" y1="14" x2="15" y2="14"></line>
+              </svg>
+            </div>
+            <h3>Sort Into Your Own Mac Folders</h3>
+            <p>
+              Drop existing Finder folders straight onto the glass dock — Siftify infers what belongs inside automatically, lets you toggle <strong>Only Mac Folders</strong>, or creates tidy subfolders on demand.
+            </p>
+          </li>
+
+          <li class="glass-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              </svg>
+            </div>
+            <h3>Calibrated Bayes Deferral</h3>
+            <p>
+              Instead of guessing on ambiguous files, Siftify weighs calibrated probabilities and keeps uncertain items untouched in <strong>Keeping Safe in Place</strong>. Switch between Relaxed, Balanced, and Extra Careful in <code>0 ms</code>.
+            </p>
+          </li>
+
+          <li class="glass-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                <rect x="9" y="9" width="6" height="6"></rect>
+                <line x1="9" y1="1" x2="9" y2="4"></line>
+                <line x1="15" y1="1" x2="15" y2="4"></line>
+                <line x1="9" y1="20" x2="9" y2="23"></line>
+                <line x1="15" y1="20" x2="15" y2="23"></line>
+              </svg>
+            </div>
+            <h3>100% Local Apple Silicon Metal</h3>
+            <p>
+              Runs a bundled Metal engine strictly on <code>127.0.0.1</code> loopback in <code>--offline</code> mode. On first launch, it downloads the <code>1.70 GB</code> local model once — after that, turn Wi-Fi completely off and sort anything.
+            </p>
+          </li>
+
+          <li class="glass-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 14 4 9 9 4"></polyline>
+                <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+              </svg>
+            </div>
+            <h3>Instant 1-Click Undo (⌘Z)</h3>
+            <p>
+              Every organize batch writes a local move receipt to <code>~/Library/Application Support/Siftify/history/</code>. Hit <strong>Undo</strong> or <code>⌘Z</code> anytime to put every file right back where it started.
+            </p>
+          </li>
+
+          <li class="glass-card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+            </div>
+            <h3>Full Keyboard Control + CLI</h3>
+            <p>
+              Navigate panes effortlessly with <code>Esc</code>, <code>⌘,</code>, <code>←</code>/<code>→</code> stack stepping, <code>1</code>/<code>2</code>/<code>3</code> carefulness presets, and <code>⌘↩</code> — or automate from Terminal with the companion CLI.
+            </p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="safety" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Engineered so you can never lose a file</h2>
+          <p>
+            Siftify is built around non-destructive previewing and OS-enforced move guarantees.
+          </p>
+        </div>
+
+        <div class="safety-panel">
+          <div class="safety-item">
+            <h3>Zero Delete Code Paths</h3>
+            <p>
+              Siftify never calls <code>removeItem</code>, <code>trashItem</code>, or <code>replaceItem</code> on user files. Read-only scanning never alters file contents or timestamps.
+            </p>
+          </div>
+
+          <div class="safety-item">
+            <h3>Zero Overwrites</h3>
+            <p>
+              Duplicate filenames automatically become <code>invoice (1).pdf</code>, and macOS <code>FileManager.moveItem</code> refuses to overwrite existing files at the kernel level.
+            </p>
+          </div>
+
+          <div class="safety-item">
+            <h3>Zero Startup TCC Prompts</h3>
+            <p>
+              Siftify never touches <code>~/Downloads</code>, <code>~/Desktop</code>, or <code>~/Documents</code> on launch — it waits until you explicitly pick or drop a folder.
+            </p>
+          </div>
+
+          <div class="safety-item">
+            <h3>Skips Active Downloads &amp; Bundles</h3>
+            <p>
+              Only top-level regular files are scanned. Existing subfolders, <code>.app</code> packages, hidden dotfiles, and <code>.crdownload</code>/<code>.part</code> downloads stay untouched.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Install in 30 seconds</h2>
+          <p>Download the standalone macOS disk image or build straight from source.</p>
+        </div>
+
+        <div class="install-grid">
+          <div class="glass-card">
+            <h3>Option 1 · macOS Disk Image (.dmg)</h3>
+            <ol class="steps-list">
+              <li>Download <strong>Siftify-macOS-arm64.dmg</strong> and drag <strong>Siftify.app</strong> into <strong>Applications</strong>.</li>
+              <li>Because Siftify is open-source and ad-hoc signed without an Apple Developer ID certificate, right-click <strong>Siftify.app</strong> → <strong>Open</strong> on first launch (or clear the quarantine attribute below).</li>
+              <li>Click <strong>Download Offline AI</strong> once inside the app to fetch the local 1.70 GB classifier onto your Mac.</li>
+            </ol>
+
+            <div class="code-snippet">
+              <pre tabindex="0"><code id="cmd-quarantine">xattr -dr com.apple.quarantine /Applications/Siftify.app</code></pre>
+              <button type="button" class="copy-btn" data-copy-target="cmd-quarantine">
+                <span class="copy-label">Copy</span><span class="visually-hidden"> Gatekeeper command</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <h3>Option 2 · Build from Source &amp; CLI</h3>
+            <p>
+              Clone the repository on any Apple Silicon Mac with Command Line Tools and Bun installed to build <code>Siftify.app</code>, <code>SiftifyPro.app</code>, or run the CLI previewer:
+            </p>
+
+            <div class="code-snippet">
+              <pre tabindex="0"><code id="cmd-clone">git clone https://github.com/verte21/siftify.git &amp;&amp; cd siftify</code></pre>
+              <button type="button" class="copy-btn" data-copy-target="cmd-clone">
+                <span class="copy-label">Copy</span><span class="visually-hidden"> git clone command</span>
+              </button>
+            </div>
+
+            <div class="code-snippet">
+              <pre tabindex="0"><code id="cmd-run">bun run app</code></pre>
+              <button type="button" class="copy-btn" data-copy-target="cmd-run">
+                <span class="copy-label">Copy</span><span class="visually-hidden"> bun run app command</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Frequently Asked Questions</h2>
+          <p>Everything about offline privacy, custom folders, and Apple Silicon requirements.</p>
+        </div>
+
+        <div class="faq-stack">
+          <details class="faq-item" name="siftify-faq" open>
+            <summary>Does Siftify ever send my filenames or PDFs to the internet?</summary>
+            <div class="faq-body">
+              <p>
+                Never. File text extraction uses built-in macOS frameworks (<code>Vision</code> and <code>PDFKit</code>), and classification runs on your Mac’s GPU via a bundled local Metal engine bound strictly to <code>127.0.0.1</code> with <code>--offline</code> enforced. The only network request Siftify ever makes is the one-time model download on first setup (or zero requests if you point <code>SIFTIFY_MODEL_PATH</code> to an existing <code>.gguf</code> file).
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item" name="siftify-faq">
+            <summary>What happens if I don’t choose custom Mac destination folders?</summary>
+            <div class="faq-body">
+              <p>
+                If you leave the default categories enabled without linking external folders, Siftify creates clean subfolders inside the scanned folder — and <strong>only</strong> for categories that actually receive files when you click Organize. Empty folders are never created, and toggling <strong>Only Mac Folders</strong> restricts sorting exclusively to the Mac directories you picked.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item" name="siftify-faq">
+            <summary>Which Macs are supported?</summary>
+            <div class="faq-body">
+              <p>
+                Siftify requires an Apple Silicon Mac (M1, M2, M3, or M4) running macOS 14 Sonoma or newer, with approximately 2 GB of free disk space for the local quantized classifier model.
+              </p>
+            </div>
+          </details>
+
+          <details class="faq-item" name="siftify-faq">
+            <summary>How do I verify the downloaded DMG checksum?</summary>
+            <div class="faq-body">
+              <p>
+                Run <code>shasum -a 256 ~/Downloads/Siftify-macOS-arm64.dmg</code> in Terminal and compare the hash against <code>Siftify-macOS-arm64.dmg.sha256</code> published alongside the release on GitHub.
+              </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>Siftify · 100% On-Device File &amp; Folder Organizer for macOS.</p>
+      <nav aria-label="Footer">
+        <ul class="footer-links">
+          <li><a href="https://github.com/verte21/siftify">GitHub Repository</a></li>
+          <li><a href="https://github.com/verte21/siftify/releases">Releases &amp; Checksums</a></li>
+          <li><a href="https://github.com/verte21/siftify/issues">Report an Issue</a></li>
+        </ul>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

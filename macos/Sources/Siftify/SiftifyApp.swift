@@ -8,6 +8,7 @@ final class SiftifyAppDelegate: NSObject, NSApplicationDelegate {
     var openMainWindow: (() -> Void)?
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
+    private var keyDownMonitor: Any?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
@@ -17,6 +18,7 @@ final class SiftifyAppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
         installSignalHandlers()
+        installKeyboardMonitor()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -31,7 +33,21 @@ final class SiftifyAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let keyDownMonitor {
+            NSEvent.removeMonitor(keyDownMonitor)
+            self.keyDownMonitor = nil
+        }
         store?.shutdown()
+    }
+
+    private func installKeyboardMonitor() {
+        guard keyDownMonitor == nil else { return }
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let handled = MainActor.assumeIsolated {
+                self?.store?.handleKeyDown(event) ?? false
+            }
+            return handled ? nil : event
+        }
     }
 
     private func installSignalHandlers() {
@@ -75,7 +91,7 @@ struct SiftifyApp: App {
     var body: some Scene {
         Window("Siftify", id: "siftify-main") {
             FlowMainView(store: store)
-                .frame(minWidth: 820, minHeight: 600)
+                .frame(minWidth: 820, minHeight: 650)
                 .ignoresSafeArea(.container, edges: .top)
                 .onAppear {
                     appDelegate.store = store
@@ -85,7 +101,7 @@ struct SiftifyApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 960, height: 670)
+        .defaultSize(width: 960, height: 730)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra("Siftify", systemImage: "wand.and.stars") {

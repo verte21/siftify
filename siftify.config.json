@@ -64,11 +64,11 @@
       "path" : "Finance & Invoices"
     },
     "media_photos" : {
-      "description" : "Personal camera photos, wallpapers, memes, music/audio recordings, and general non-FPV videos",
+      "description" : "Photos, camera pictures, saved images, portraits, graphics, illustrations, wallpapers, memes (.jpg, .jpeg, .heic, .webp, .png, .gif), music/audio recordings, and general non-FPV videos (excluding UI screenshots, receipts/invoices, tickets, or scanned text documents)",
       "path" : "Photos & Media"
     },
     "screenshots_ui" : {
-      "description" : "General app/UI screenshots, terminal/error screen captures, chat snippets, and web page captures (excluding invoices, tickets, or FPV pinout diagrams)",
+      "description" : "Desktop/mobile app or UI screenshots, terminal/error screen captures, chat snippets, and web page captures (excluding camera photos, saved .jpg/.jpeg images, invoices, tickets, or FPV pinout diagrams)",
       "path" : "Screenshots & Snips"
     }
   }

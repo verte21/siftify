@@ -113,7 +113,7 @@ struct SidebarView: View {
 
                 Text(
                     store.engineOnline
-                        ? "Metal GPU · Q8_0"
+                        ? (store.activeInferenceSlots > 1 ? "Metal GPU · Q8_0 · \(store.activeInferenceSlots)x" : "Metal GPU · Q8_0")
                         : (store.isStartingEngine ? "Loading Q8_0…" : "Q8_0 Standby")
                 )
                 .font(.system(size: 12, weight: .medium))
@@ -175,7 +175,7 @@ struct SidebarView: View {
     private var folderPickerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: store.targetFolderURL.path))
+                Image(nsImage: FileIconCache.shared.icon(forPath: store.targetFolderURL.path))
                     .resizable()
                     .frame(width: 28, height: 28)
 

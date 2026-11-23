@@ -16,17 +16,28 @@ fi
 
 echo "==> Building standalone Glass macOS SwiftUI app ($APP_NAME) with $(basename "$SDK_PATH")..."
 
+if pgrep -f "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" >/dev/null 2>&1; then
+  pkill -f "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" || true
+  for _ in {1..20}; do
+    pgrep -f "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+fi
+pkill -f "$APP_BUNDLE/Contents/Resources/engine/llama-server" >/dev/null 2>&1 || true
+
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$RES_DIR" "$ENGINE_DIR"
 
 swiftc -O \
   -parse-as-library \
+  -file-prefix-map "$REPO_ROOT"=siftify \
   -sdk "$SDK_PATH" \
   -target arm64-apple-macosx14.0 \
   "$REPO_ROOT"/macos/Sources/SiftifyCore/*.swift \
   "$REPO_ROOT"/macos/Sources/Siftify/*.swift \
   -o "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
+strip -x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
 # Bundle default config & llama.cpp calibration inside Contents/Resources

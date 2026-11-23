@@ -3,19 +3,35 @@ import Foundation
 import Observation
 import SwiftUI
 
+private struct TidyEvaluatedSnapshot {
+    let revision: Int
+    let evaluatedItems: [(item: ScanItem, decision: EffectiveDecision)]
+    let willMoveCount: Int
+    let averageLatencyMs: Int
+    let destinationSummaryCounts: [(relPath: String, tagKey: String, count: Int)]
+}
+
 @MainActor
 @Observable
 final class TidyStore {
     let appSupportDir: URL
     let workspaceRoot: URL?
-    var config: TidyConfig
+    var config: TidyConfig {
+        didSet {
+            evaluationRevision &+= 1
+        }
+    }
     var targetFolderURL: URL {
         didSet {
             refreshCandidateCount()
         }
     }
-    var scanScope: ScanScope = .latest40
-    var wrongCost: Double = 2.2
+    var scanScope: ScanScope = .all
+    var wrongCost: Double = 2.2 {
+        didSet {
+            evaluationRevision &+= 1
+        }
+    }
 
     var modelState: ModelInstallState = .notInstalled
     var engineOnline: Bool = false
@@ -27,7 +43,11 @@ final class TidyStore {
     var currentScanningFilename: String = ""
     var totalTopLevelFilesInFolder: Int = 0
 
-    var items: [ScanItem] = []
+    var items: [ScanItem] = [] {
+        didSet {
+            evaluationRevision &+= 1
+        }
+    }
     var selectedItemID: String? = nil
     var filterMode: ResultFilterMode = .all
     var searchQuery: String = ""
@@ -37,6 +57,10 @@ final class TidyStore {
     var lastUndoBatch: UndoBatch? = nil
     var bannerMessage: String? = nil
     var bannerIsError: Bool = false
+
+    private var evaluationRevision: Int = 0
+    @ObservationIgnored private var cachedEvaluation: TidyEvaluatedSnapshot? = nil
+    @ObservationIgnored private var lastEngineActivityTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
 
     private let service = ClassifierService()
     private let modelManager: ModelManager
@@ -173,13 +197,64 @@ final class TidyStore {
         config.sortedTags.reduce(0) { $0 + $1.activeSubtagCount }
     }
 
+    var activeInferenceSlots: Int {
+        service.inferenceSlotCount
+    }
+
     var selectedItem: ScanItem? {
         guard let id = selectedItemID else { return nil }
         return items.first { $0.id == id }
     }
 
+    private var currentEvaluation: TidyEvaluatedSnapshot {
+        let currentItems = items
+        let currentConfig = config
+        let currentWrongCost = wrongCost
+        let rev = evaluationRevision
+
+        if let cached = cachedEvaluation, cached.revision == rev {
+            return cached
+        }
+
+        var evaluated: [(item: ScanItem, decision: EffectiveDecision)] = []
+        evaluated.reserveCapacity(currentItems.count)
+
+        var moveTotal = 0
+        var latencySum = 0
+        var counts: [String: (tagKey: String, count: Int)] = [:]
+
+        for item in currentItems {
+            let dec = item.evaluate(config: currentConfig, wrongCost: currentWrongCost)
+            evaluated.append((item: item, decision: dec))
+            latencySum += item.elapsedMs
+            if dec.shouldMove {
+                moveTotal += 1
+                let prev = counts[dec.destinationRelPath]?.count ?? 0
+                counts[dec.destinationRelPath] = (dec.tagKey, prev + 1)
+            }
+        }
+
+        let avgMs = currentItems.isEmpty ? 0 : (latencySum / currentItems.count)
+        let summaries = counts
+            .map { (relPath: $0.key, tagKey: $0.value.tagKey, count: $0.value.count) }
+            .sorted { a, b in
+                if a.count != b.count { return a.count > b.count }
+                return a.relPath.localizedStandardCompare(b.relPath) == .orderedAscending
+            }
+
+        let snapshot = TidyEvaluatedSnapshot(
+            revision: rev,
+            evaluatedItems: evaluated,
+            willMoveCount: moveTotal,
+            averageLatencyMs: avgMs,
+            destinationSummaryCounts: summaries
+        )
+        cachedEvaluation = snapshot
+        return snapshot
+    }
+
     var evaluatedItems: [(item: ScanItem, decision: EffectiveDecision)] {
-        items.map { ($0, $0.evaluate(config: config, wrongCost: wrongCost)) }
+        currentEvaluation.evaluatedItems
     }
 
     var filteredItems: [(item: ScanItem, decision: EffectiveDecision)] {
@@ -203,7 +278,7 @@ final class TidyStore {
     }
 
     var willMoveCount: Int {
-        evaluatedItems.filter { $0.decision.shouldMove }.count
+        currentEvaluation.willMoveCount
     }
 
     var untouchedCount: Int {
@@ -211,22 +286,11 @@ final class TidyStore {
     }
 
     var averageLatencyMs: Int {
-        guard !items.isEmpty else { return 0 }
-        let sum = items.reduce(0) { $0 + $1.elapsedMs }
-        return sum / items.count
+        currentEvaluation.averageLatencyMs
     }
 
     var destinationSummaryCounts: [(relPath: String, tagKey: String, count: Int)] {
-        var counts: [String: (tagKey: String, count: Int)] = [:]
-        for (_, dec) in evaluatedItems where dec.shouldMove {
-            let prev = counts[dec.destinationRelPath]?.count ?? 0
-            counts[dec.destinationRelPath] = (dec.tagKey, prev + 1)
-        }
-        return counts.map { (relPath: $0.key, tagKey: $0.value.tagKey, count: $0.value.count) }
-            .sorted { a, b in
-                if a.count != b.count { return a.count > b.count }
-                return a.relPath.localizedStandardCompare(b.relPath) == .orderedAscending
-            }
+        currentEvaluation.destinationSummaryCounts
     }
 
     // MARK: - Model Download & Metal Engine Lifecycle
@@ -295,11 +359,21 @@ final class TidyStore {
         healthTimerTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let ok = await self.service.checkHealth()
-                if self.engineOnline != ok {
+                if !self.isScanning,
+                   self.engineOnline,
+                   (CFAbsoluteTimeGetCurrent() - self.lastEngineActivityTime) > 600.0 {
+                    self.service.stopServer()
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        self.engineOnline = ok
-                        if ok { self.isStartingEngine = false }
+                        self.engineOnline = false
+                        self.isStartingEngine = false
+                    }
+                } else {
+                    let ok = await self.service.checkHealth()
+                    if self.engineOnline != ok {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            self.engineOnline = ok
+                            if ok { self.isStartingEngine = false }
+                        }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -308,6 +382,7 @@ final class TidyStore {
     }
 
     func ensureEngineRunning() async -> Bool {
+        lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
         let refreshedState = modelManager.currentInstallState()
         if !modelState.isDownloading {
             modelState = refreshedState
@@ -336,9 +411,9 @@ final class TidyStore {
             return false
         }
 
-        for _ in 0..<60 {
+        for _ in 0..<375 {
             if Task.isCancelled { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 40_000_000)
             if await service.checkHealth() {
                 withAnimation(.snappy) {
                     engineOnline = true
@@ -442,7 +517,10 @@ final class TidyStore {
     // MARK: - Tags & Subtags Management
 
     func saveConfigToDisk() {
-        config.costs.wrong = (wrongCost * 10.0).rounded() / 10.0
+        let roundedWrong = (wrongCost * 10.0).rounded() / 10.0
+        if abs(config.costs.wrong - roundedWrong) > 1e-9 {
+            config.costs.wrong = roundedWrong
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(config) else { return }
@@ -687,40 +765,33 @@ final class TidyStore {
                 return
             }
 
-            for (idx, fileURL) in urls.enumerated() {
-                if Task.isCancelled { break }
-                await MainActor.run {
-                    self.currentScanningFilename = fileURL.lastPathComponent
-                }
-
-                let path = fileURL.path
-                let xray = await Task.detached(priority: .userInitiated) {
-                    FileXRayExtractor.inspect(path: path)
-                }.value
-
-                if Task.isCancelled { break }
-
-                do {
-                    let result = try await self.service.classifyFile(
-                        xray: xray,
-                        config: cfgSnapshot,
-                        wrongCost: costSnapshot
-                    )
-                    if Task.isCancelled { break }
-                    await MainActor.run {
-                        withAnimation(.snappy(duration: 0.24)) {
-                            self.items.append(result)
-                            self.scanProgressCurrent = idx + 1
-                            if self.selectedItemID == nil {
-                                self.selectedItemID = result.id
+            do {
+                try await ScanPipelineCoordinator.execute(
+                    urls: urls,
+                    config: cfgSnapshot,
+                    wrongCost: costSnapshot,
+                    service: self.service
+                ) { [weak self] update in
+                    guard let self else { return }
+                    withAnimation(.snappy(duration: 0.20)) {
+                        if !update.activeFilename.isEmpty {
+                            self.currentScanningFilename = update.activeFilename
+                        }
+                        if self.items.count != update.orderedItems.count {
+                            self.items = update.orderedItems
+                            self.scanProgressCurrent = update.completedCount
+                            self.lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
+                            if self.selectedItemID == nil, let first = update.orderedItems.first {
+                                self.selectedItemID = first.id
                             }
                         }
                     }
-                } catch {
+                }
+            } catch {
+                if !(Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled) {
                     await MainActor.run {
-                        self.showBanner("Classification error on \(fileURL.lastPathComponent): \(error.localizedDescription)", isError: true)
+                        self.showBanner("Classification error: \(error.localizedDescription)", isError: true)
                     }
-                    break
                 }
             }
 
@@ -776,7 +847,10 @@ final class TidyStore {
         for (item, dec) in pairsToMove {
             let srcURL = URL(fileURLWithPath: item.xray.path)
             guard fm.fileExists(atPath: srcURL.path) else { continue }
-            let destDir = targetFolderURL.appendingPathComponent(dec.destinationRelPath, isDirectory: true)
+            let destDir = dec.resolvedDestinationDirectory(in: targetFolderURL, config: config)
+            if srcURL.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL {
+                continue
+            }
             try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
             let destURL = Self.uniqueDestinationURL(in: destDir, filename: item.xray.filename)
             do {

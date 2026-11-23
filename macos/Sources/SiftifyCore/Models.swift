@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 
-struct CostsConfig: Codable, Equatable {
+struct CostsConfig: Codable, Equatable, Sendable {
     var wrong: Double
     var deferCost: Double
 
@@ -12,7 +12,7 @@ struct CostsConfig: Codable, Equatable {
     }
 }
 
-struct SubtagRule: Codable, Equatable, Identifiable {
+struct SubtagRule: Codable, Equatable, Identifiable, Sendable {
     var id: String { key }
     var key: String = ""
     var path: String
@@ -30,7 +30,7 @@ struct SubtagRule: Codable, Equatable, Identifiable {
     }
 }
 
-struct TagRule: Codable, Equatable, Identifiable {
+struct TagRule: Codable, Equatable, Identifiable, Sendable {
     var id: String { key }
     var key: String = ""
     var path: String
@@ -41,14 +41,57 @@ struct TagRule: Codable, Equatable, Identifiable {
     var order: Int?
     var subCostWrong: Double?
     var subfolders: [String: SubtagRule]?
+    var targetPath: String? = nil
+    var useSubfolders: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case path, description, enabled, icon, color, order, subCostWrong, subfolders
+        case path, description, enabled, icon, color, order, subCostWrong, subfolders, targetPath, useSubfolders
     }
 
     var isEnabled: Bool {
         get { enabled ?? true }
         set { enabled = newValue }
+    }
+
+    var allowsSubfolders: Bool {
+        get { useSubfolders ?? true }
+        set { useSubfolders = newValue }
+    }
+
+    var hasCustomTargetFolder: Bool {
+        guard let tp = targetPath?.trimmingCharacters(in: .whitespacesAndNewlines), !tp.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    var resolvedCustomTargetURL: URL? {
+        guard let tp = targetPath?.trimmingCharacters(in: .whitespacesAndNewlines), !tp.isEmpty else {
+            return nil
+        }
+        let expanded = (tp as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+
+    var abbreviatedTargetLabel: String? {
+        guard let url = resolvedCustomTargetURL else { return nil }
+        return Self.abbreviatePath(url.path)
+    }
+
+    var isBuiltInCategory: Bool {
+        TidyConfig.builtInOrder.contains(key)
+    }
+
+    static func abbreviatePath(_ rawPath: String) -> String {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        if expanded == home {
+            return "~"
+        }
+        if expanded.hasPrefix(home + "/") {
+            return "~/" + String(expanded.dropFirst(home.count + 1))
+        }
+        return expanded
     }
 
     var sortedSubtags: [SubtagRule] {
@@ -71,7 +114,7 @@ struct TagRule: Codable, Equatable, Identifiable {
     }
 }
 
-struct TidyConfig: Codable, Equatable {
+struct TidyConfig: Codable, Equatable, Sendable {
     var engineUrl: String
     var costs: CostsConfig
     var folders: [String: TagRule]
@@ -203,78 +246,13 @@ enum TagPalette: String, CaseIterable, Identifiable {
     ]
 }
 
-struct FileXRayData: Codable, Equatable, Sendable {
-    let path: String
-    let filename: String
-    let ext: String
-    let sizeBytes: Int64
-    let uti: String?
-    let downloadedFrom: [String]
-    let spotlightTitle: String?
-    let authors: [String]
-    let subject: String?
-    let pageCount: Int?
-    let durationSeconds: Double?
-    let dimensions: String?
-    let visionTags: [String]
-    let archiveEntries: [String]
-    let extractionMethod: String?
-    let textPreview: String?
-
-    var formattedSize: String {
-        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
-    }
-
-    var signalBadges: [String] {
-        var badges: [String] = []
-        if let firstUrl = downloadedFrom.first, let host = URL(string: firstUrl)?.host {
-            badges.append(host.replacingOccurrences(of: "www.", with: ""))
-        }
-        let chars = textPreview?.count ?? 0
-        let pg = pageCount.map { "\($0)p · " } ?? ""
-        switch extractionMethod {
-        case "apple_vision_ocr" where chars > 0:
-            badges.append("Vision OCR")
-        case "pdfkit_text" where chars > 0:
-            badges.append("PDF · \(pg)\(chars)c")
-        case "pdf_vision_ocr" where chars > 0:
-            badges.append("Scanned PDF OCR")
-        case "office_textutil" where chars > 0:
-            badges.append("\(ext.uppercased()) · \(chars)c")
-        case "pptx_slides" where chars > 0:
-            badges.append("Slides · \(pg)\(chars)c")
-        case "xlsx_sheets" where chars > 0:
-            badges.append("Sheet · \(pg)\(chars)c")
-        case "epub_content" where chars > 0:
-            badges.append("EPUB · \(chars)c")
-        case "iwork_vision_ocr" where chars > 0:
-            badges.append("iWork OCR")
-        case "blackbox_header" where chars > 0:
-            badges.append("Blackbox Header")
-        case "stl_header" where chars > 0:
-            badges.append("3D Mesh")
-        case "zip_manifest" where !archiveEntries.isEmpty:
-            badges.append("Archive · \(archiveEntries.count) items")
-        default:
-            if chars > 0 { badges.append("Text · \(chars)c") }
-        }
-        if !visionTags.isEmpty && badges.count < 2 {
-            badges.append(visionTags[0].replacingOccurrences(of: "_", with: " "))
-        }
-        if badges.isEmpty {
-            badges.append(ext.isEmpty ? "Metadata" : ".\(ext)")
-        }
-        return badges
-    }
-}
-
-enum DeferReason: Equatable {
+enum DeferReason: Equatable, Sendable {
     case lowConfidence
     case tagUnchecked(String)
     case manualSkip
 }
 
-struct EffectiveDecision: Equatable {
+struct EffectiveDecision: Equatable, Sendable {
     let wouldAutoMove: Bool
     let shouldMove: Bool
     let destinationRelPath: String
@@ -282,9 +260,49 @@ struct EffectiveDecision: Equatable {
     let subtagKey: String?
     let confidence: Double
     let deferReason: DeferReason?
+    var customAbsoluteDirPath: String? = nil
+
+    func resolvedDestinationDirectory(in sourceRoot: URL, config: TidyConfig) -> URL {
+        if let customAbs = customAbsoluteDirPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customAbs.isEmpty {
+            let expanded = (customAbs as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+        }
+
+        if let rule = config.folders[tagKey], let baseURL = rule.resolvedCustomTargetURL {
+            let prefix = rule.path + "/"
+            if destinationRelPath.hasPrefix(prefix) {
+                let subTail = String(destinationRelPath.dropFirst(prefix.count))
+                if !subTail.isEmpty {
+                    return baseURL.appendingPathComponent(subTail, isDirectory: true).standardizedFileURL
+                }
+            }
+            return baseURL
+        }
+
+        return sourceRoot.appendingPathComponent(destinationRelPath, isDirectory: true).standardizedFileURL
+    }
+
+    func displayDestinationLabel(config: TidyConfig) -> String {
+        if let customAbs = customAbsoluteDirPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customAbs.isEmpty {
+            return TagRule.abbreviatePath(customAbs)
+        }
+        if let rule = config.folders[tagKey], let abbr = rule.abbreviatedTargetLabel {
+            let prefix = rule.path + "/"
+            if destinationRelPath.hasPrefix(prefix) {
+                let subTail = String(destinationRelPath.dropFirst(prefix.count))
+                if !subTail.isEmpty {
+                    return "\(abbr) › \(subTail)"
+                }
+            }
+            return abbr
+        }
+        return destinationRelPath.replacingOccurrences(of: "/", with: " › ")
+    }
 }
 
-struct ScanItem: Identifiable, Equatable {
+struct ScanItem: Identifiable, Equatable, Sendable {
     var id: String { xray.path }
     let xray: FileXRayData
     let topKey: String
@@ -298,9 +316,26 @@ struct ScanItem: Identifiable, Equatable {
     var manualIncludeOverride: Bool? = nil
     var manualDestinationRelPath: String? = nil
     var manualTagKey: String? = nil
+    var manualCustomFolderURLPath: String? = nil
     var movedToPath: String? = nil
 
     func evaluate(config: TidyConfig, wrongCost: Double) -> EffectiveDecision {
+        if let customAbs = manualCustomFolderURLPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customAbs.isEmpty {
+            let should = manualIncludeOverride ?? true
+            let folderName = URL(fileURLWithPath: (customAbs as NSString).expandingTildeInPath).lastPathComponent
+            return EffectiveDecision(
+                wouldAutoMove: true,
+                shouldMove: should,
+                destinationRelPath: folderName.isEmpty ? TagRule.abbreviatePath(customAbs) : folderName,
+                tagKey: manualTagKey ?? topKey,
+                subtagKey: nil,
+                confidence: topConfidence,
+                deferReason: should ? nil : .manualSkip,
+                customAbsoluteDirPath: customAbs
+            )
+        }
+
         if let customRel = manualDestinationRelPath {
             if customRel == "__leave__" {
                 return EffectiveDecision(
@@ -344,7 +379,7 @@ struct ScanItem: Identifiable, Equatable {
         var resolvedSubKey: String? = nil
         var uncheckedLabel: String? = parentRule.isEnabled ? nil : parentRule.path
 
-        if let subs = parentRule.subfolders, !subs.isEmpty {
+        if parentRule.allowsSubfolders, let subs = parentRule.subfolders, !subs.isEmpty {
             let subWrong = parentRule.subCostWrong ?? 1.8
             let subThreshold = max(0.0, 1.0 - (deferCost / max(1.01, subWrong)))
             if let sk = subKey, let sc = subConfidence, let subRule = subs[sk], sc >= subThreshold {
@@ -419,17 +454,17 @@ struct UndoBatch: Codable, Equatable {
 }
 
 enum ScanScope: String, CaseIterable, Identifiable {
-    case latest40 = "Latest 40"
-    case latest100 = "Latest 100"
     case all = "All Files"
+    case latest100 = "Latest 100"
+    case latest40 = "Latest 40"
 
     var id: String { rawValue }
 
     var limit: Int? {
         switch self {
-        case .latest40: return 40
-        case .latest100: return 100
         case .all: return nil
+        case .latest100: return 100
+        case .latest40: return 40
         }
     }
 }

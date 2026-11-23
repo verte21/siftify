@@ -64,6 +64,8 @@ struct FolderStackGroup: Identifiable, Equatable {
     let palette: TagPalette
     let entries: [(item: ScanItem, decision: EffectiveDecision)]
     let subfolderPills: [SubfolderSummaryPill]
+    let targetLabel: String?
+    let isCustomTarget: Bool
 
     var selectedCount: Int {
         entries.filter { $0.decision.shouldMove }.count
@@ -95,6 +97,8 @@ struct FolderStackGroup: Identifiable, Equatable {
               lhs.icon == rhs.icon,
               lhs.palette == rhs.palette,
               lhs.subfolderPills == rhs.subfolderPills,
+              lhs.targetLabel == rhs.targetLabel,
+              lhs.isCustomTarget == rhs.isCustomTarget,
               lhs.entries.count == rhs.entries.count else {
             return false
         }
@@ -141,60 +145,18 @@ enum FlowInspectorTarget: Identifiable, Equatable {
     }
 }
 
-extension FileXRayData {
-    var friendlyClueDescription: String {
-        var parts: [String] = []
-        if let firstUrl = downloadedFrom.first, let host = URL(string: firstUrl)?.host {
-            let cleanHost = host.replacingOccurrences(of: "www.", with: "")
-            parts.append("From \(cleanHost)")
-        }
+enum CustomizePane: Equatable {
+    case list
+    case create
+    case edit(String)
+}
 
-        let chars = textPreview?.count ?? 0
-        switch extractionMethod {
-        case "apple_vision_ocr" where chars > 0:
-            parts.append("Read text inside image")
-        case "pdfkit_text" where chars > 0:
-            if let pages = pageCount, pages > 0 {
-                parts.append("Read \(pages)-page PDF")
-            } else {
-                parts.append("Read PDF contents")
-            }
-        case "pdf_vision_ocr" where chars > 0:
-            parts.append("Read scanned PDF")
-        case "office_textutil" where chars > 0:
-            parts.append("Read document text")
-        case "pptx_slides" where chars > 0:
-            if let slides = pageCount, slides > 0 {
-                parts.append("Read \(slides) slides")
-            } else {
-                parts.append("Read presentation")
-            }
-        case "xlsx_sheets" where chars > 0:
-            parts.append("Read spreadsheet")
-        case "epub_content" where chars > 0:
-            parts.append("Read ebook chapters")
-        case "iwork_vision_ocr" where chars > 0:
-            parts.append("Read document preview")
-        case "blackbox_header" where chars > 0:
-            parts.append("Read flight controller log")
-        case "stl_header" where chars > 0:
-            parts.append("Inspected 3D model")
-        case "zip_manifest" where !archiveEntries.isEmpty:
-            parts.append("Checked \(archiveEntries.count) archive items")
-        default:
-            if chars > 0 {
-                parts.append("Read text note")
-            } else if !visionTags.isEmpty {
-                let firstTag = visionTags[0].replacingOccurrences(of: "_", with: " ")
-                parts.append("Recognized \(firstTag)")
-            }
-        }
-
-        if parts.isEmpty {
-            return ext.isEmpty ? formattedSize : ".\(ext.uppercased()) file · \(formattedSize)"
-        }
-        return parts.prefix(2).joined(separator: " · ")
-    }
+private struct FlowEvaluatedSnapshot {
+    let revision: Int
+    let evaluatedItems: [(item: ScanItem, decision: EffectiveDecision)]
+    let folderStacks: [FolderStackGroup]
+    let stayingPutEntries: [(item: ScanItem, decision: EffectiveDecision)]
+    let willMoveCount: Int
 }
 
 @MainActor
@@ -203,22 +165,29 @@ final class FlowStore {
     let appSupportDir: URL
     let workspaceRoot: URL?
     let localChipName: String
-    var config: TidyConfig
+    var config: TidyConfig {
+        didSet {
+            evaluationRevision &+= 1
+        }
+    }
 
-    // Starts nil so we NEVER touch ~/Downloads, ~/Desktop, or ~/Documents before user explicitly picks one
     var targetFolderURL: URL? = nil {
         didSet {
             refreshCandidateCount()
         }
     }
-    var scanScope: ScanScope = .latest40
+    var scanScope: ScanScope = .all
     var carefulness: CarefulnessPreset = .balanced {
         didSet {
             wrongCost = carefulness.wrongCost
             saveConfigToDisk()
         }
     }
-    var wrongCost: Double = 2.2
+    var wrongCost: Double = 2.2 {
+        didSet {
+            evaluationRevision &+= 1
+        }
+    }
 
     var stage: FlowStage = .pickFolder
     var modelState: ModelInstallState = .notInstalled
@@ -233,14 +202,24 @@ final class FlowStore {
     var currentScanningPath: String = ""
     var totalTopLevelFilesInFolder: Int = 0
 
-    var items: [ScanItem] = []
+    var items: [ScanItem] = [] {
+        didSet {
+            evaluationRevision &+= 1
+        }
+    }
     var inspectorTarget: FlowInspectorTarget? = nil
     var showCustomizeSheet: Bool = false
+    var customizePane: CustomizePane = .list
+    var editingCategoryKey: String? = nil
     var showPrivacySheet: Bool = false
 
     var lastUndoBatch: UndoBatch? = nil
     var toastMessage: String? = nil
     var toastIsError: Bool = false
+
+    private var evaluationRevision: Int = 0
+    @ObservationIgnored private var cachedEvaluation: FlowEvaluatedSnapshot? = nil
+    @ObservationIgnored private var lastEngineActivityTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
 
     private let service = ClassifierService()
     private let modelManager: ModelManager
@@ -394,29 +373,51 @@ final class FlowStore {
         targetFolderURL?.lastPathComponent ?? "Your Folder"
     }
 
-    var evaluatedItems: [(item: ScanItem, decision: EffectiveDecision)] {
-        items.map { ($0, $0.evaluate(config: config, wrongCost: wrongCost)) }
-    }
-
     func tagRule(for key: String) -> TagRule? {
         guard var rule = config.folders[key] else { return nil }
         rule.key = key
         return rule
     }
 
-    var folderStacks: [FolderStackGroup] {
-        var bucketed: [String: [(item: ScanItem, decision: EffectiveDecision)]] = [:]
-        for pair in evaluatedItems where pair.decision.wouldAutoMove {
-            bucketed[pair.decision.tagKey, default: []].append(pair)
+    private var currentEvaluation: FlowEvaluatedSnapshot {
+        let currentItems = items
+        let currentConfig = config
+        let currentWrongCost = wrongCost
+        let rev = evaluationRevision
+
+        if let cached = cachedEvaluation, cached.revision == rev {
+            return cached
         }
 
-        let orderedTagKeys = config.sortedTags.map(\.key)
+        var evaluated: [(item: ScanItem, decision: EffectiveDecision)] = []
+        evaluated.reserveCapacity(currentItems.count)
+
+        var bucketed: [String: [(item: ScanItem, decision: EffectiveDecision)]] = [:]
+        var stayingPut: [(item: ScanItem, decision: EffectiveDecision)] = []
+        var moveTotal = 0
+
+        for item in currentItems {
+            let dec = item.evaluate(config: currentConfig, wrongCost: currentWrongCost)
+            let pair = (item: item, decision: dec)
+            evaluated.append(pair)
+            if dec.shouldMove {
+                moveTotal += 1
+            }
+            if dec.wouldAutoMove {
+                bucketed[dec.tagKey, default: []].append(pair)
+            } else {
+                stayingPut.append(pair)
+            }
+        }
+
+        let orderedTagKeys = currentConfig.sortedTags.map(\.key)
         let extraKeys = bucketed.keys.filter { !orderedTagKeys.contains($0) }.sorted()
         let allKeys = orderedTagKeys + extraKeys
 
-        return allKeys.compactMap { key in
+        let stacks: [FolderStackGroup] = allKeys.compactMap { key in
             guard let entries = bucketed[key], !entries.isEmpty else { return nil }
-            let rule = tagRule(for: key)
+            var rule = currentConfig.folders[key]
+            rule?.key = key
             let title = rule?.path ?? key
             let palette = rule.map { TagPalette.forTag($0) } ?? .indigo
             let icon = rule.map { TagPalette.iconForTag($0) } ?? "folder.fill"
@@ -442,7 +443,9 @@ final class FlowStore {
                 icon: icon,
                 palette: palette,
                 entries: entries,
-                subfolderPills: pills
+                subfolderPills: pills,
+                targetLabel: rule?.abbreviatedTargetLabel,
+                isCustomTarget: rule?.hasCustomTargetFolder ?? false
             )
         }
         .sorted { a, b in
@@ -451,14 +454,32 @@ final class FlowStore {
             }
             return a.title.localizedStandardCompare(b.title) == .orderedAscending
         }
+
+        let snapshot = FlowEvaluatedSnapshot(
+            revision: rev,
+            evaluatedItems: evaluated,
+            folderStacks: stacks,
+            stayingPutEntries: stayingPut,
+            willMoveCount: moveTotal
+        )
+        cachedEvaluation = snapshot
+        return snapshot
+    }
+
+    var evaluatedItems: [(item: ScanItem, decision: EffectiveDecision)] {
+        currentEvaluation.evaluatedItems
+    }
+
+    var folderStacks: [FolderStackGroup] {
+        currentEvaluation.folderStacks
     }
 
     var stayingPutEntries: [(item: ScanItem, decision: EffectiveDecision)] {
-        evaluatedItems.filter { !$0.decision.wouldAutoMove }
+        currentEvaluation.stayingPutEntries
     }
 
     var willMoveCount: Int {
-        evaluatedItems.filter { $0.decision.shouldMove }.count
+        currentEvaluation.willMoveCount
     }
 
     var keepingInPlaceCount: Int {
@@ -467,6 +488,28 @@ final class FlowStore {
 
     var enabledCategoryCount: Int {
         config.sortedTags.filter(\.isEnabled).count
+    }
+
+    var linkedMacFolderCount: Int {
+        config.sortedTags.filter { $0.isEnabled && $0.hasCustomTargetFolder }.count
+    }
+
+    var hasAnyLinkedMacFolders: Bool {
+        config.sortedTags.contains { $0.hasCustomTargetFolder }
+    }
+
+    var areOnlyLinkedFoldersEnabled: Bool {
+        hasAnyLinkedMacFolders && config.sortedTags.allSatisfy { !$0.isEnabled || $0.hasCustomTargetFolder }
+    }
+
+    var orderedDestinationTags: [TagRule] {
+        config.sortedTags.sorted { a, b in
+            if a.isEnabled != b.isEnabled { return a.isEnabled && !b.isEnabled }
+            if a.hasCustomTargetFolder != b.hasCustomTargetFolder {
+                return a.hasCustomTargetFolder && !b.hasCustomTargetFolder
+            }
+            return false
+        }
     }
 
     // MARK: - Model & Engine Lifecycle
@@ -511,11 +554,21 @@ final class FlowStore {
         healthTimerTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let ok = await self.service.checkHealth()
-                if self.engineOnline != ok {
-                    withAnimation(.easeInOut(duration: 0.28)) {
-                        self.engineOnline = ok
-                        if ok { self.isStartingEngine = false }
+                if !self.isScanning,
+                   self.engineOnline,
+                   (CFAbsoluteTimeGetCurrent() - self.lastEngineActivityTime) > 600.0 {
+                    self.service.stopServer()
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        self.engineOnline = false
+                        self.isStartingEngine = false
+                    }
+                } else {
+                    let ok = await self.service.checkHealth()
+                    if self.engineOnline != ok {
+                        withAnimation(.easeInOut(duration: 0.28)) {
+                            self.engineOnline = ok
+                            if ok { self.isStartingEngine = false }
+                        }
                     }
                 }
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -524,6 +577,7 @@ final class FlowStore {
     }
 
     func ensureEngineRunning() async -> Bool {
+        lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
         let refreshedState = modelManager.currentInstallState()
         if !modelState.isDownloading {
             modelState = refreshedState
@@ -555,9 +609,9 @@ final class FlowStore {
             return false
         }
 
-        for _ in 0..<60 {
+        for _ in 0..<375 {
             if Task.isCancelled { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 40_000_000)
             if await service.checkHealth() {
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
                     engineOnline = true
@@ -684,7 +738,10 @@ final class FlowStore {
     // MARK: - Categories & Preferences
 
     func saveConfigToDisk() {
-        config.costs.wrong = (wrongCost * 100.0).rounded() / 100.0
+        let roundedWrong = (wrongCost * 100.0).rounded() / 100.0
+        if abs(config.costs.wrong - roundedWrong) > 1e-9 {
+            config.costs.wrong = roundedWrong
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(config) else { return }
@@ -696,8 +753,8 @@ final class FlowStore {
     func toggleCategory(_ key: String) {
         guard var tag = config.folders[key] else { return }
         let next = !tag.isEnabled
-        if !next && enabledCategoryCount <= 2 {
-            showToast("Keep at least two folder categories turned on.", isError: true)
+        if !next && enabledCategoryCount <= 1 {
+            showToast("Keep at least one destination folder turned on.", isError: true)
             return
         }
         withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
@@ -713,10 +770,459 @@ final class FlowStore {
         saveConfigToDisk()
     }
 
-    func addCustomCategory(name: String, description: String, icon: String, color: String) {
+    func openCustomizeList() {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            editingCategoryKey = nil
+            customizePane = .list
+            showCustomizeSheet = true
+        }
+    }
+
+    func openEditorForCategory(_ key: String) {
+        guard config.folders[key] != nil else { return }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            editingCategoryKey = key
+            customizePane = .edit(key)
+            showCustomizeSheet = true
+        }
+    }
+
+    func closeCustomizeSheet() {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+            editingCategoryKey = nil
+            customizePane = .list
+            showCustomizeSheet = false
+        }
+    }
+
+    func stepBackCustomizeOrClose() {
+        if customizePane != .list {
+            editingCategoryKey = nil
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                customizePane = .list
+            }
+        } else {
+            closeCustomizeSheet()
+        }
+    }
+
+    var availableInspectorTargets: [FlowInspectorTarget] {
+        var targets = folderStacks.map { FlowInspectorTarget.group($0.tagKey) }
+        if !stayingPutEntries.isEmpty {
+            targets.append(.stayingPut)
+        }
+        return targets
+    }
+
+    @discardableResult
+    func stepInspectorTarget(delta: Int) -> Bool {
+        let targets = availableInspectorTargets
+        guard targets.count > 1, let current = inspectorTarget,
+              let idx = targets.firstIndex(of: current) else {
+            return false
+        }
+        let nextIndex = (idx + delta + targets.count) % targets.count
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            inspectorTarget = targets[nextIndex]
+        }
+        return true
+    }
+
+    @discardableResult
+    func handleEscapeOrCancel() -> Bool {
+        if showPrivacySheet {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                showPrivacySheet = false
+            }
+            return true
+        }
+
+        if showCustomizeSheet {
+            stepBackCustomizeOrClose()
+            return true
+        }
+
+        if inspectorTarget != nil {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                inspectorTarget = nil
+            }
+            return true
+        }
+
+        switch stage {
+        case .scanning:
+            cancelScan()
+            return true
+        case .review, .completed:
+            returnToHome()
+            return true
+        case .pickFolder:
+            if toastMessage != nil {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    toastMessage = nil
+                }
+                return true
+            }
+            return false
+        case .setupModel:
+            if modelState.isDownloading {
+                cancelModelDownload()
+                return true
+            }
+            return false
+        }
+    }
+
+    private func handleStepBack(allowClosingCustomizeRoot: Bool) -> Bool {
+        if showPrivacySheet {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                showPrivacySheet = false
+            }
+            return true
+        }
+
+        if showCustomizeSheet {
+            if customizePane != .list {
+                stepBackCustomizeOrClose()
+                return true
+            } else if allowClosingCustomizeRoot {
+                closeCustomizeSheet()
+                return true
+            }
+            return false
+        }
+
+        if inspectorTarget != nil {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                inspectorTarget = nil
+            }
+            return true
+        }
+
+        switch stage {
+        case .review, .completed:
+            returnToHome()
+            return true
+        default:
+            return false
+        }
+    }
+
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard NSApp.modalWindow == nil else { return false }
+        // Only skip when an AppKit NSMenu / drag loop is actively tracking
+        guard RunLoop.current.currentMode != .eventTracking else { return false }
+
+        let targetWin = event.window ?? NSApp.keyWindow ?? NSApp.mainWindow
+        // Ignore NSPanels (NSOpenPanel, NSMenu popups, MenuBarExtra popover)
+        if targetWin is NSPanel {
+            return false
+        }
+
+        if let textView = targetWin?.firstResponder as? NSTextView, textView.hasMarkedText() {
+            return false
+        }
+
+        let isEditingText = (targetWin?.firstResponder is NSText)
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let cmd = flags.contains(.command)
+        let opt = flags.contains(.option)
+        let ctrl = flags.contains(.control)
+        let shift = flags.contains(.shift)
+        let noMods = !cmd && !opt && !ctrl && !shift
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // 1. Escape (keyCode 53), ⌘., or Ctrl+[ — Step back in sub-pane, close active overlay, or go back a stage
+        let isEscape = (event.keyCode == 53 && !cmd && !opt && !ctrl)
+            || (cmd && !opt && !ctrl && !shift && chars == ".")
+            || (ctrl && !cmd && !opt && !shift && chars == "[")
+        if isEscape {
+            if isEditingText {
+                targetWin?.makeFirstResponder(nil)
+            }
+            return handleEscapeOrCancel()
+        }
+
+        // 2. ⌘, — Toggle Folders & Style studio
+        if cmd && !opt && !ctrl && !shift && chars == "," {
+            guard stage != .setupModel else { return false }
+            targetWin?.makeFirstResponder(nil)
+            if showPrivacySheet {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    showPrivacySheet = false
+                }
+            }
+            if showCustomizeSheet {
+                closeCustomizeSheet()
+            } else {
+                openCustomizeList()
+            }
+            return true
+        }
+
+        // Let normal typing, cursor arrows, Backspace, ⌘Z, and ⌘Return flow into active TextFields
+        guard !isEditingText else { return false }
+
+        // 3. ⌘[ or Backspace (⌫, keyCode 51) — Step back
+        if (cmd && !opt && !ctrl && !shift && chars == "[") || (event.keyCode == 51 && noMods) {
+            return handleStepBack(allowClosingCustomizeRoot: cmd)
+        }
+
+        // 4. Left / Right Arrows (keyCode 123 / 124) — Step back in Customize sub-pane or cycle Inspector stacks
+        if noMods && (event.keyCode == 123 || event.keyCode == 124) {
+            let delta = event.keyCode == 123 ? -1 : 1
+            if showPrivacySheet {
+                return false
+            }
+            if showCustomizeSheet {
+                if customizePane != .list && delta == -1 {
+                    stepBackCustomizeOrClose()
+                    return true
+                }
+                return false
+            }
+            if inspectorTarget != nil {
+                return stepInspectorTarget(delta: delta)
+            }
+        }
+
+        // 5. Return / Enter (keyCode 36 / 76)
+        if event.keyCode == 36 || event.keyCode == 76 {
+            if showPrivacySheet && noMods {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    showPrivacySheet = false
+                }
+                return true
+            }
+            if showCustomizeSheet {
+                if customizePane == .list && noMods {
+                    closeCustomizeSheet()
+                    return true
+                }
+                return false
+            }
+            if inspectorTarget != nil && noMods {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                    inspectorTarget = nil
+                }
+                return true
+            }
+            if noMods || (cmd && !opt && !ctrl && !shift) {
+                switch stage {
+                case .pickFolder:
+                    if targetFolderURL == nil {
+                        chooseFolderPanel()
+                        return true
+                    } else if totalTopLevelFilesInFolder > 0 {
+                        startPreviewScan()
+                        return true
+                    }
+                case .review:
+                    if cmd && willMoveCount > 0 {
+                        organizeSelectedFiles()
+                        return true
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        // 6. Stage-level shortcuts when no modal overlay is open
+        let hasOverlay = showPrivacySheet || showCustomizeSheet || inspectorTarget != nil
+        if !hasOverlay {
+            if cmd && !opt && !ctrl && !shift && chars == "z", lastUndoBatch != nil, !isScanning {
+                undoLastSift()
+                return true
+            }
+
+            if cmd && !opt && !ctrl && !shift && chars == "o", stage != .setupModel, !isScanning {
+                chooseFolderPanel()
+                return true
+            }
+
+            if cmd && !opt && !ctrl && !shift && chars == "r", !isScanning {
+                if stage == .review || (stage == .pickFolder && targetFolderURL != nil && totalTopLevelFilesInFolder > 0) {
+                    startPreviewScan()
+                    return true
+                }
+            }
+
+            if noMods && (stage == .pickFolder || stage == .review) {
+                switch chars {
+                case "1":
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) { carefulness = .relaxed }
+                    return true
+                case "2":
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) { carefulness = .balanced }
+                    return true
+                case "3":
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) { carefulness = .careful }
+                    return true
+                default:
+                    break
+                }
+            }
+        }
+
+        return false
+    }
+
+    func chooseDestinationFoldersFromMac() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Destination Folders"
+        panel.message = "Pick one or more folders on your Mac where Siftify should put matching items."
+        panel.prompt = "Add Folders"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            addDestinationFoldersFromURLs(panel.urls)
+        }
+    }
+
+    func addDestinationFoldersFromURLs(_ urls: [URL]) {
+        let fm = FileManager.default
+        var addedNames: [String] = []
+        var reEnabledNames: [String] = []
+
+        for rawURL in urls {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: rawURL.path, isDirectory: &isDir), isDir.boolValue else {
+                continue
+            }
+            let stdURL = rawURL.standardizedFileURL
+
+            // If a folder rule already points to this exact Mac directory, just make sure it is active
+            if let existingEntry = config.folders.first(where: { $0.value.resolvedCustomTargetURL == stdURL }) {
+                let k = existingEntry.key
+                var updated = existingEntry.value
+                updated.isEnabled = true
+                if var subs = updated.subfolders {
+                    for sk in subs.keys { subs[sk]?.isEnabled = true }
+                    updated.subfolders = subs
+                }
+                config.folders[k] = updated
+                reEnabledNames.append(updated.path)
+                continue
+            }
+
+            let profile = Self.inferSmartFolderProfile(for: stdURL)
+            let key = Self.slugKey(from: profile.name, existing: Set(config.folders.keys))
+            let rule = TagRule(
+                key: key,
+                path: profile.name,
+                description: profile.description,
+                enabled: true,
+                icon: profile.icon,
+                color: profile.color,
+                order: max(1, config.folders.count + 1),
+                subCostWrong: nil,
+                subfolders: nil,
+                targetPath: stdURL.path,
+                useSubfolders: false
+            )
+            config.folders[key] = rule
+            addedNames.append(profile.name)
+        }
+
+        guard !addedNames.isEmpty || !reEnabledNames.isEmpty else { return }
+
+        withAnimation(.spring(response: 0.40, dampingFraction: 0.80)) {
+            saveConfigToDisk()
+        }
+
+        if addedNames.count == 1 {
+            let suffix = items.isEmpty ? "" : " · Re-scan to match into it"
+            showToast("Added destination folder “\(addedNames[0])”\(suffix).", isError: false)
+        } else if addedNames.count > 1 {
+            let suffix = items.isEmpty ? "" : " · Re-scan to match into them"
+            showToast("Added \(addedNames.count) destination folders\(suffix).", isError: false)
+        } else if let first = reEnabledNames.first {
+            showToast("Re-enabled “\(first)”.", isError: false)
+        }
+    }
+
+    func chooseTargetFolderForCategory(_ key: String) {
+        guard let rule = config.folders[key] else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose Mac Folder for “\(rule.path)”"
+        panel.message = "Select where Siftify should place items sorted into “\(rule.path)”."
+        panel.prompt = "Choose Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if let current = rule.resolvedCustomTargetURL {
+            panel.directoryURL = current
+        }
+        if panel.runModal() == .OK, let chosen = panel.url {
+            setCategoryTargetFolder(key, url: chosen)
+        }
+    }
+
+    func setCategoryTargetFolder(_ key: String, url: URL?) {
+        guard var rule = config.folders[key] else { return }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            if let url {
+                rule.targetPath = url.standardizedFileURL.path
+                rule.isEnabled = true
+                if var subs = rule.subfolders {
+                    for sk in subs.keys { subs[sk]?.isEnabled = true }
+                    rule.subfolders = subs
+                }
+            } else {
+                rule.targetPath = nil
+            }
+            config.folders[key] = rule
+        }
+        saveConfigToDisk()
+        if let url {
+            showToast("“\(rule.path)” now puts items in \(TagRule.abbreviatePath(url.path)).", isError: false)
+        } else {
+            showToast("“\(rule.path)” will use a subfolder inside the scanned folder.", isError: false)
+        }
+    }
+
+    func toggleOnlyLinkedMacFolders() {
+        guard hasAnyLinkedMacFolders else { return }
+        let switchToOnlyLinked = !areOnlyLinkedFoldersEnabled
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.80)) {
+            for key in Array(config.folders.keys) {
+                guard var tag = config.folders[key] else { continue }
+                let next = switchToOnlyLinked ? tag.hasCustomTargetFolder : true
+                tag.isEnabled = next
+                if var subs = tag.subfolders {
+                    for sk in subs.keys { subs[sk]?.isEnabled = next }
+                    tag.subfolders = subs
+                }
+                config.folders[key] = tag
+            }
+        }
+        saveConfigToDisk()
+        showToast(
+            switchToOnlyLinked
+                ? "Sorting exclusively into your chosen Mac folders."
+                : "Enabled smart preset categories alongside your Mac folders.",
+            isError: false
+        )
+    }
+
+    func addCustomCategory(
+        name: String,
+        description: String,
+        icon: String,
+        color: String,
+        targetPath: String? = nil,
+        useSubfolders: Bool = false
+    ) {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanDesc.isEmpty else { return }
+
+        let cleanTarget = targetPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = (cleanTarget?.isEmpty == false) ? cleanTarget : nil
 
         let key = Self.slugKey(from: cleanName, existing: Set(config.folders.keys))
         let rule = TagRule(
@@ -726,13 +1232,140 @@ final class FlowStore {
             enabled: true,
             icon: icon,
             color: color,
-            order: config.folders.count + 10
+            order: config.folders.count + 10,
+            subCostWrong: nil,
+            subfolders: nil,
+            targetPath: resolvedTarget,
+            useSubfolders: useSubfolders
         )
         withAnimation(.spring(response: 0.40, dampingFraction: 0.80)) {
             config.folders[key] = rule
         }
         saveConfigToDisk()
-        showToast("Added “\(cleanName)” folder category.", isError: false)
+        showToast("Added “\(cleanName)” destination folder.", isError: false)
+    }
+
+    func updateCategory(
+        key: String,
+        name: String,
+        description: String,
+        icon: String,
+        color: String,
+        targetPath: String?,
+        useSubfolders: Bool
+    ) {
+        guard var rule = config.folders[key] else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDesc = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanDesc.isEmpty else { return }
+
+        let cleanTarget = targetPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            rule.path = cleanName
+            rule.description = cleanDesc
+            rule.icon = icon
+            rule.color = color
+            rule.targetPath = (cleanTarget?.isEmpty == false) ? cleanTarget : nil
+            rule.useSubfolders = useSubfolders
+            config.folders[key] = rule
+        }
+        saveConfigToDisk()
+        showToast("Updated “\(cleanName)”.", isError: false)
+    }
+
+    func removeCustomCategory(_ key: String) {
+        guard let rule = config.folders[key], !rule.isBuiltInCategory else { return }
+        if rule.isEnabled && enabledCategoryCount <= 1 {
+            // Re-enable first built-in category so at least 1 destination stays active
+            if let fallbackKey = TidyConfig.builtInOrder.first(where: { config.folders[$0] != nil }) {
+                config.folders[fallbackKey]?.isEnabled = true
+            }
+        }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            config.folders.removeValue(forKey: key)
+            if editingCategoryKey == key {
+                editingCategoryKey = nil
+            }
+        }
+        saveConfigToDisk()
+        showToast("Removed “\(rule.path)”.", isError: false)
+    }
+
+    private static func inferSmartFolderProfile(for url: URL) -> (name: String, description: String, icon: String, color: String) {
+        let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folderName = rawName.isEmpty ? "Selected Folder" : rawName
+        let lower = folderName.lowercased()
+
+        let (icon, color, baseHint): (String, String, String) = {
+            if lower.contains("tax") || lower.contains("invoice") || lower.contains("receipt") || lower.contains("bill") || lower.contains("finance") || lower.contains("bank") || lower.contains("budget") {
+                return ("creditcard.fill", TagPalette.emerald.rawValue, "Invoices, receipts, tax forms, billing statements, and financial records")
+            }
+            if lower.contains("3d") || lower.contains("stl") || lower.contains("print") || lower.contains("cad") || lower.contains("mesh") || lower.contains("slicer") {
+                return ("cube.transparent.fill", TagPalette.cyan.rawValue, "3D printable meshes, CAD models, slicer projects, .stl, .3mf, .step, and .obj files")
+            }
+            if lower.contains("fpv") || lower.contains("drone") || lower.contains("betaflight") || lower.contains("whoop") || lower.contains("blackbox") || lower.contains("quad") {
+                return ("airplane.circle.fill", TagPalette.orange.rawValue, "RC FPV hobby files, Betaflight CLI dumps, flight controller pinouts, firmware, and Blackbox logs")
+            }
+            if lower.contains("screen") || lower.contains("snip") || lower.contains("shot") || lower.contains("capture") {
+                return ("camera.viewfinder", TagPalette.purple.rawValue, "Screen captures, UI snips, window screenshots, and visual clips")
+            }
+            if lower.contains("photo") || lower.contains("pic") || lower.contains("image") || lower.contains("wallpaper") || lower.contains("video") || lower.contains("movie") || lower.contains("media") || lower.contains("art") || lower.contains("design") {
+                return ("photo.on.rectangle.angled", TagPalette.pink.rawValue, "Photos, camera images, graphics, artwork, wallpapers, and media clips")
+            }
+            if lower.contains("music") || lower.contains("audio") || lower.contains("sound") || lower.contains("podcast") || lower.contains("voice") {
+                return ("waveform", TagPalette.amber.rawValue, "Audio recordings, music tracks, sound samples, and voice memos")
+            }
+            if lower.contains("code") || lower.contains("dev") || lower.contains("script") || lower.contains("git") || lower.contains("config") || lower.contains("repo") {
+                return ("chevron.left.forwardslash.chevron.right", TagPalette.teal.rawValue, "Source code, scripts, developer configs, JSON/YAML data, and technical logs")
+            }
+            if lower.contains("install") || lower.contains("dmg") || lower.contains("pkg") || lower.contains("archive") || lower.contains("zip") || lower.contains("app") || lower.contains("backup") {
+                return ("shippingbox.fill", TagPalette.blue.rawValue, "macOS app installers, disk images, .dmg, .pkg, and compressed archives")
+            }
+            if lower.contains("book") || lower.contains("paper") || lower.contains("study") || lower.contains("research") || lower.contains("read") || lower.contains("ebook") || lower.contains("course") || lower.contains("school") {
+                return ("book.closed.fill", TagPalette.indigo.rawValue, "Ebooks, research papers, study materials, guides, and reading PDFs")
+            }
+            if lower.contains("work") || lower.contains("client") || lower.contains("contract") || lower.contains("project") || lower.contains("resume") || lower.contains("cv") || lower.contains("career") || lower.contains("legal") {
+                return ("briefcase.fill", TagPalette.blue.rawValue, "Work documents, client deliverables, contracts, proposals, and career files")
+            }
+            if lower.contains("travel") || lower.contains("trip") || lower.contains("ticket") || lower.contains("flight") || lower.contains("booking") || lower.contains("hotel") {
+                return ("ticket.fill", TagPalette.rose.rawValue, "Boarding passes, event tickets, travel itineraries, and booking confirmations")
+            }
+            return ("folder.fill", TagPalette.indigo.rawValue, "Files, documents, and items belonging in “\(folderName)”")
+        }()
+
+        // Peek locally at up to 24 existing entries inside the chosen folder to enrich clues automatically
+        var extCounts: [String: Int] = [:]
+        var sampleNames: [String] = []
+        if let entries = try? FileManager.default.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for itemURL in entries.prefix(24) {
+                let name = itemURL.lastPathComponent
+                let ext = itemURL.pathExtension.lowercased()
+                if !ext.isEmpty {
+                    extCounts[ext, default: 0] += 1
+                }
+                if sampleNames.count < 3 && name.count <= 36 {
+                    sampleNames.append(name)
+                }
+            }
+        }
+
+        let topExts = extCounts.sorted { $0.value > $1.value }.prefix(4).map { ".\($0.key)" }
+        var extraParts: [String] = []
+        if !topExts.isEmpty {
+            extraParts.append("typical formats: \(topExts.joined(separator: ", "))")
+        }
+        if !sampleNames.isEmpty {
+            extraParts.append("examples: \(sampleNames.joined(separator: ", "))")
+        }
+
+        let fullDesc = extraParts.isEmpty
+            ? "\(baseHint)."
+            : "\(baseHint) (\(extraParts.joined(separator: "; ")))."
+        return (folderName, String(fullDesc.prefix(220)), icon, color)
     }
 
     func restoreDefaultCategories() {
@@ -839,50 +1472,32 @@ final class FlowStore {
                 return
             }
 
-            for (idx, fileURL) in urls.enumerated() {
-                if Task.isCancelled { break }
-                await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.20)) {
-                        self.currentScanningFilename = fileURL.lastPathComponent
-                        self.currentScanningPath = fileURL.path
-                        self.currentScanningClue = "Looking inside file locally…"
-                    }
-                }
-
-                let path = fileURL.path
-                let xray = await Task.detached(priority: .userInitiated) {
-                    FileXRayExtractor.inspect(path: path)
-                }.value
-
-                if Task.isCancelled { break }
-
-                await MainActor.run {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        self.currentScanningClue = xray.friendlyClueDescription
-                    }
-                }
-
-                do {
-                    let result = try await self.service.classifyFile(
-                        xray: xray,
-                        config: cfgSnapshot,
-                        wrongCost: costSnapshot
-                    )
-                    if Task.isCancelled { break }
-                    await MainActor.run {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.78)) {
-                            self.items.append(result)
-                            self.scanProgressCurrent = idx + 1
+            do {
+                try await ScanPipelineCoordinator.execute(
+                    urls: urls,
+                    config: cfgSnapshot,
+                    wrongCost: costSnapshot,
+                    service: self.service
+                ) { [weak self] update in
+                    guard let self else { return }
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                        if !update.activeFilename.isEmpty {
+                            self.currentScanningFilename = update.activeFilename
+                            self.currentScanningPath = update.activePath
+                            self.currentScanningClue = update.activeClue
+                        }
+                        if self.items.count != update.orderedItems.count {
+                            self.items = update.orderedItems
+                            self.scanProgressCurrent = update.completedCount
+                            self.lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
                         }
                     }
-                } catch {
-                    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-                        break
-                    }
+                }
+            } catch {
+                if !(Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled) {
                     await MainActor.run {
-                        self.showToast("Stopped while reading \(fileURL.lastPathComponent): \(error.localizedDescription)", isError: true)
+                        self.showToast("Stopped while reading folder: \(error.localizedDescription)", isError: true)
                     }
-                    break
                 }
             }
 
@@ -891,10 +1506,8 @@ final class FlowStore {
                 return
             }
 
-            try? await Task.sleep(nanoseconds: 220_000_000)
-
             await MainActor.run {
-                withAnimation(.spring(response: 0.54, dampingFraction: 0.82)) {
+                withAnimation(.spring(response: 0.50, dampingFraction: 0.82)) {
                     self.isScanning = false
                     self.currentScanningFilename = ""
                     self.currentScanningClue = ""
@@ -943,6 +1556,7 @@ final class FlowStore {
     func setManualDestination(itemID: String, relPath: String?, tagKey: String?) {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
         withAnimation(.spring(response: 0.38, dampingFraction: 0.80)) {
+            items[idx].manualCustomFolderURLPath = nil
             items[idx].manualDestinationRelPath = relPath
             items[idx].manualTagKey = tagKey
             if relPath == "__leave__" {
@@ -951,6 +1565,24 @@ final class FlowStore {
                 items[idx].manualIncludeOverride = true
             } else {
                 items[idx].manualIncludeOverride = nil
+            }
+        }
+    }
+
+    func chooseCustomFolderForItem(_ itemID: String) {
+        guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose Folder for “\(items[idx].xray.filename)”"
+        panel.prompt = "Choose Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let chosen = panel.url {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.80)) {
+                items[idx].manualCustomFolderURLPath = chosen.standardizedFileURL.path
+                items[idx].manualDestinationRelPath = nil
+                items[idx].manualIncludeOverride = true
             }
         }
     }
@@ -964,14 +1596,19 @@ final class FlowStore {
         guard !pairsToMove.isEmpty else { return }
 
         var moveRecords: [MoveRecord] = []
-        var countsByPath: [String: (tagKey: String, count: Int)] = [:]
+        var countsByPath: [String: (tagKey: String, count: Int, folderURL: URL)] = [:]
 
         for (item, dec) in pairsToMove {
             let srcURL = URL(fileURLWithPath: item.xray.path)
             guard fm.fileExists(atPath: srcURL.path) else { continue }
-            let destDir = folderURL.appendingPathComponent(dec.destinationRelPath, isDirectory: true)
+            let destDir = dec.resolvedDestinationDirectory(in: folderURL, config: config)
+            // Guard against moving a file into the exact folder it already lives in
+            if srcURL.deletingLastPathComponent().standardizedFileURL == destDir.standardizedFileURL {
+                continue
+            }
             try? fm.createDirectory(at: destDir, withIntermediateDirectories: true)
             let destURL = Self.uniqueDestinationURL(in: destDir, filename: item.xray.filename)
+            let displayPath = dec.displayDestinationLabel(config: config)
             do {
                 try fm.moveItem(at: srcURL, to: destURL)
                 let keyCombo = dec.subtagKey.map { "\(dec.tagKey)/\($0)" } ?? dec.tagKey
@@ -980,12 +1617,12 @@ final class FlowStore {
                         from: srcURL.path,
                         to: destURL.path,
                         folderKey: keyCombo,
-                        folderPath: dec.destinationRelPath,
+                        folderPath: displayPath,
                         confidence: dec.confidence
                     )
                 )
-                let prev = countsByPath[dec.destinationRelPath]?.count ?? 0
-                countsByPath[dec.destinationRelPath] = (dec.tagKey, prev + 1)
+                let prev = countsByPath[displayPath]?.count ?? 0
+                countsByPath[displayPath] = (dec.tagKey, prev + 1, destDir)
             } catch {
                 showToast("Could not move \(item.xray.filename): \(error.localizedDescription)", isError: true)
             }
@@ -1010,7 +1647,7 @@ final class FlowStore {
                 relPath: relPath,
                 tagKey: info.tagKey,
                 count: info.count,
-                folderURL: folderURL.appendingPathComponent(relPath, isDirectory: true)
+                folderURL: info.folderURL
             )
         }.sorted { a, b in
             if a.count != b.count { return a.count > b.count }
@@ -1056,8 +1693,12 @@ final class FlowStore {
         }
 
         let stopRoot = URL(fileURLWithPath: batch.targetDir).standardizedFileURL
+        let customRoots = config.folders.values.compactMap(\.resolvedCustomTargetURL)
         for dir in touchedDirs {
             Self.pruneEmptyDirsUpTo(leaf: dir, stopAt: stopRoot)
+            for cRoot in customRoots {
+                Self.pruneEmptyDirsUpTo(leaf: dir, stopAt: cRoot)
+            }
         }
 
         let latestURL = historyDirectoryURL.appendingPathComponent("latest.json")

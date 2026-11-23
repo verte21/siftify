@@ -40,9 +40,21 @@ struct LivingAuroraBackdrop: View {
     let stage: FlowStage
     var isDropTargeted: Bool = false
 
+    @State private var isWindowActiveAndVisible: Bool = true
+
     private var isEnergetic: Bool {
         if case .scanning = stage { return true }
         return isDropTargeted
+    }
+
+    private var frameInterval: TimeInterval {
+        if isDropTargeted {
+            return 1.0 / 24.0
+        }
+        if case .scanning = stage {
+            return 1.0 / 18.0
+        }
+        return 1.0 / 15.0
     }
 
     private var paletteColors: (Color, Color, Color, Color) {
@@ -100,12 +112,12 @@ struct LivingAuroraBackdrop: View {
             Color(red: 0.045, green: 0.06, blue: 0.115)
                 .opacity(0.84)
 
-            TimelineView(.animation(minimumInterval: isEnergetic ? (1.0 / 60.0) : (1.0 / 24.0))) { timeline in
+            TimelineView(.animation(minimumInterval: frameInterval, paused: !isWindowActiveAndVisible)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let speed = isEnergetic ? 0.85 : 0.28
                 let (c1, c2, c3, c4) = paletteColors
 
-                Canvas { context, size in
+                Canvas(rendersAsynchronously: true) { context, size in
                     let w = size.width
                     let h = size.height
                     let radius = max(w, h) * 0.56
@@ -149,6 +161,26 @@ struct LivingAuroraBackdrop: View {
             .allowsHitTesting(false)
         }
         .ignoresSafeArea()
+        .onAppear {
+            refreshWindowVisibility()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshWindowVisibility()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            isWindowActiveAndVisible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+            refreshWindowVisibility()
+        }
+    }
+
+    private func refreshWindowVisibility() {
+        let appActive = NSApplication.shared.isActive
+        let anyVisible = NSApplication.shared.windows.contains { win in
+            !(win is NSPanel) && win.isVisible && win.occlusionState.contains(.visible)
+        }
+        isWindowActiveAndVisible = appActive && anyVisible
     }
 
     private func drawGlowOrb(
@@ -327,7 +359,7 @@ struct ScanningLightSweep: View {
     var accent: Color = Color(red: 0.20, green: 0.82, blue: 0.96)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let phase = CGFloat((t * 0.72).truncatingRemainder(dividingBy: 1.0))
             GeometryReader { geo in
@@ -363,7 +395,7 @@ struct StackedFileIconsView: View {
         HStack(spacing: -iconSize * 0.34) {
             ForEach(Array(slice.enumerated()), id: \.offset) { idx, path in
                 let angle = Double(idx - (slice.count - 1) / 2) * 5.0
-                Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                Image(nsImage: FileIconCache.shared.icon(forPath: path))
                     .resizable()
                     .interpolation(.high)
                     .frame(width: iconSize, height: iconSize)
@@ -386,6 +418,7 @@ struct StackedFileIconsView: View {
 
 struct CelebrationBurstView: View {
     @State private var startTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var isFinished: Bool = false
 
     private struct Mote {
         let angle: Double
@@ -402,9 +435,9 @@ struct CelebrationBurstView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isFinished)) { timeline in
             let elapsed = max(0, timeline.date.timeIntervalSinceReferenceDate - startTime)
-            Canvas { context, size in
+            Canvas(rendersAsynchronously: true) { context, size in
                 guard elapsed < 2.6 else { return }
                 let progress = elapsed / 2.6
                 let fade = pow(max(0, 1.0 - progress), 1.6)
@@ -431,6 +464,106 @@ struct CelebrationBurstView: View {
         .allowsHitTesting(false)
         .onAppear {
             startTime = Date().timeIntervalSinceReferenceDate
+            isFinished = false
         }
+        .task {
+            try? await Task.sleep(nanoseconds: 2_650_000_000)
+            isFinished = true
+        }
+    }
+}
+
+struct FlowWrapLayout: Layout {
+    var horizontalSpacing: CGFloat = 7
+    var verticalSpacing: CGFloat = 7
+    var rowAlignment: HorizontalAlignment = .leading
+
+    private struct PlacedItem {
+        let subview: LayoutSubview
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [PlacedItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let availableWidth = max(120, proposal.width ?? 660)
+        let rows = buildRows(maxWidth: availableWidth, subviews: subviews)
+        guard !rows.isEmpty else { return .zero }
+
+        let totalHeight = rows.reduce(CGFloat(0)) { $0 + $1.height }
+            + CGFloat(max(0, rows.count - 1)) * verticalSpacing
+        let maxRowWidth = rows.map(\.width).max() ?? 0
+        return CGSize(
+            width: proposal.width != nil ? availableWidth : maxRowWidth,
+            height: totalHeight
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let rows = buildRows(maxWidth: max(120, bounds.width), subviews: subviews)
+        var y = bounds.minY
+
+        for row in rows {
+            let startX: CGFloat
+            switch rowAlignment {
+            case .center:
+                startX = bounds.minX + max(0, (bounds.width - row.width) / 2.0)
+            case .trailing:
+                startX = bounds.maxX - row.width
+            default:
+                startX = bounds.minX
+            }
+
+            var x = startX
+            for item in row.items {
+                let centeredY = y + (row.height - item.size.height) / 2.0
+                item.subview.place(
+                    at: CGPoint(x: x, y: centeredY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    private func buildRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+
+        for subview in subviews {
+            let natural = subview.sizeThatFits(.unspecified)
+            let clamped = CGSize(
+                width: min(natural.width, maxWidth),
+                height: natural.height
+            )
+
+            if !current.items.isEmpty && (current.width + horizontalSpacing + clamped.width > maxWidth + 0.5) {
+                rows.append(current)
+                current = Row(
+                    items: [PlacedItem(subview: subview, size: clamped)],
+                    width: clamped.width,
+                    height: clamped.height
+                )
+            } else {
+                if !current.items.isEmpty {
+                    current.width += horizontalSpacing
+                }
+                current.items.append(PlacedItem(subview: subview, size: clamped))
+                current.width += clamped.width
+                current.height = max(current.height, clamped.height)
+            }
+        }
+
+        if !current.items.isEmpty {
+            rows.append(current)
+        }
+        return rows
     }
 }

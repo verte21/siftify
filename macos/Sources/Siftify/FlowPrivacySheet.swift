@@ -12,8 +12,9 @@ struct FlowPrivacyOverlay: View {
         ZStack {
             Color.black.opacity(0.54)
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
                 .onTapGesture {
-                    onClose()
+                    // Absorb clicks outside the pane without closing it
                 }
 
             VStack(alignment: .leading, spacing: 20) {
@@ -50,6 +51,7 @@ struct FlowPrivacyOverlay: View {
                             .frame(width: 30, height: 30)
                     }
                     .buttonStyle(TranslucentGlassButtonStyle())
+                    .help("Close (Esc)")
                 }
 
                 Divider()

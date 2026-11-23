@@ -88,9 +88,7 @@ struct FlowMainView: View {
 
             if store.showCustomizeSheet {
                 FlowCustomizeOverlay(store: store) {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                        store.showCustomizeSheet = false
-                    }
+                    store.closeCustomizeSheet()
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .zIndex(40)
@@ -108,6 +106,9 @@ struct FlowMainView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(.dark)
+        .onExitCommand {
+            _ = store.handleEscapeOrCancel()
+        }
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
             guard let first = providers.first else { return false }
             _ = first.loadObject(ofClass: URL.self) { url, _ in
@@ -172,13 +173,11 @@ struct FlowMainView: View {
                     .padding(.vertical, 6)
                 }
                 .buttonStyle(TranslucentGlassButtonStyle())
-                .help("Put the last organized batch of files right back")
+                .help("Put the last organized batch of files right back (⌘Z)")
             }
 
             Button {
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                    store.showCustomizeSheet = true
-                }
+                store.openCustomizeList()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
@@ -190,6 +189,7 @@ struct FlowMainView: View {
                 .padding(.vertical, 6)
             }
             .buttonStyle(TranslucentGlassButtonStyle())
+            .help("Manage destination folders & sorting style (⌘,)")
         }
     }
 
@@ -300,7 +300,8 @@ struct FlowModelSetupStageView: View {
                 PhaseAnimator([false, true]) { pulse in
                     Circle()
                         .fill(Color(red: 0.24, green: 0.68, blue: 0.98).opacity(pulse ? 0.22 : 0.10))
-                        .frame(width: pulse ? 104 : 88, height: pulse ? 104 : 88)
+                        .frame(width: 104, height: 104)
+                        .scaleEffect(pulse ? 1.0 : 0.846)
                 } animation: { _ in
                     .easeInOut(duration: 2.2)
                 }
@@ -474,16 +475,17 @@ struct FlowHomeStageView: View {
     let namespace: Namespace.ID
     let isDropTargeted: Bool
 
+    @State private var isDestinationDropTargeted: Bool = false
+
     private var portalIconImage: NSImage {
         if let folderURL = store.targetFolderURL {
-            return NSWorkspace.shared.icon(forFile: folderURL.path)
+            return FileIconCache.shared.icon(forPath: folderURL.path)
         }
-        // Uses UTType.folder so zero TCC-protected user folders are touched before user clicks one
         return NSWorkspace.shared.icon(for: .folder)
     }
 
     private var portalHeadline: String {
-        if isDropTargeted {
+        if isDropTargeted && !isDestinationDropTargeted {
             return "Drop Folder to Sift"
         }
         if let folderURL = store.targetFolderURL {
@@ -494,20 +496,38 @@ struct FlowHomeStageView: View {
 
     private var portalSubtitle: String {
         guard store.targetFolderURL != nil else {
-            return "Drag any messy folder onto this window, or choose one below to preview."
+            return "Drag any messy folder here, or choose one below to preview."
         }
         if store.totalTopLevelFilesInFolder == 0 {
             return "No loose files waiting right here — pick or drop another folder below."
         }
-        return "\(store.totalTopLevelFilesInFolder) loose file\(store.totalTopLevelFilesInFolder == 1 ? "" : "s") ready to sort into \(store.enabledCategoryCount) smart folders"
+        let destSummary = store.linkedMacFolderCount > 0
+            ? "\(store.enabledCategoryCount) destination folder\(store.enabledCategoryCount == 1 ? "" : "s") (\(store.linkedMacFolderCount) on Mac)"
+            : "\(store.enabledCategoryCount) destination folder\(store.enabledCategoryCount == 1 ? "" : "s")"
+        return "\(store.totalTopLevelFilesInFolder) loose file\(store.totalTopLevelFilesInFolder == 1 ? "" : "s") ready to sort into \(destSummary)"
+    }
+
+    private var destinationSummaryLabel: String {
+        if isDestinationDropTargeted {
+            return "Drop Mac folders here to sort items into them"
+        }
+        if store.areOnlyLinkedFoldersEnabled {
+            return "\(store.linkedMacFolderCount) on Mac exclusively"
+        }
+        if store.linkedMacFolderCount > 0 {
+            return "\(store.linkedMacFolderCount) on Mac · \(store.enabledCategoryCount) active"
+        }
+        return "\(store.enabledCategoryCount) active"
     }
 
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer(minLength: 4)
+        let sourceHighlighted = isDropTargeted && !isDestinationDropTargeted
 
-            // Centerpiece Glass Drop Portal
-            VStack(spacing: 19) {
+        VStack(spacing: 14) {
+            Spacer(minLength: 2)
+
+            // Step 1: Centerpiece Source Folder Drop Portal
+            VStack(spacing: 14) {
                 ZStack {
                     PhaseAnimator([false, true]) { breathe in
                         Circle()
@@ -522,37 +542,38 @@ struct FlowHomeStageView: View {
                                 ),
                                 lineWidth: 1.2
                             )
-                            .frame(width: breathe ? 116 : 98, height: breathe ? 116 : 98)
+                            .frame(width: 98, height: 98)
+                            .scaleEffect(breathe ? 1.0 : 0.857)
                     } animation: { _ in
                         .easeInOut(duration: 2.6)
                     }
 
                     Circle()
                         .fill(Color.white.opacity(0.08))
-                        .frame(width: 84, height: 84)
+                        .frame(width: 72, height: 72)
                         .overlay(
                             Circle()
                                 .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
                         )
-                        .shadow(color: .black.opacity(0.22), radius: 12, y: 6)
+                        .shadow(color: .black.opacity(0.22), radius: 10, y: 5)
 
                     Image(nsImage: portalIconImage)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 52, height: 52)
-                        .scaleEffect(isDropTargeted ? 1.12 : 1.0)
-                        .animation(.spring(response: 0.34, dampingFraction: 0.72), value: isDropTargeted)
+                        .frame(width: 44, height: 44)
+                        .scaleEffect(sourceHighlighted ? 1.12 : 1.0)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.72), value: sourceHighlighted)
                 }
-                .frame(width: 120, height: 120)
+                .frame(width: 100, height: 100)
 
-                VStack(spacing: 6) {
+                VStack(spacing: 5) {
                     Text(portalHeadline)
-                        .font(.system(size: 27, weight: .bold, design: .rounded))
+                        .font(.system(size: 25, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                         .contentTransition(.interpolate)
 
                     Text(portalSubtitle)
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white.opacity(0.68))
                         .contentTransition(.numericText())
                 }
@@ -594,7 +615,7 @@ struct FlowHomeStageView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.white.opacity(0.84))
                         .padding(.horizontal, 13)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 6.5)
                         .background(
                             Capsule(style: .continuous)
                                 .fill(Color.white.opacity(0.06))
@@ -607,108 +628,406 @@ struct FlowHomeStageView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 30)
-            .padding(.vertical, 30)
-            .frame(maxWidth: 680)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 18)
+            .frame(maxWidth: 720)
             .glassSurface(
-                cornerRadius: 30,
-                tint: isDropTargeted ? Color(red: 0.20, green: 0.84, blue: 0.96) : Color(red: 0.30, green: 0.52, blue: 0.98),
-                tintOpacity: isDropTargeted ? 0.11 : 0.04,
-                borderOpacity: isDropTargeted ? 0.55 : 0.30,
-                isHighlighted: isDropTargeted
+                cornerRadius: 28,
+                tint: sourceHighlighted ? Color(red: 0.20, green: 0.84, blue: 0.96) : Color(red: 0.30, green: 0.52, blue: 0.98),
+                tintOpacity: sourceHighlighted ? 0.11 : 0.04,
+                borderOpacity: sourceHighlighted ? 0.55 : 0.30,
+                isHighlighted: sourceHighlighted
             )
-            .scaleEffect(isDropTargeted ? 1.025 : 1.0)
-            .animation(.spring(response: 0.35, dampingFraction: 0.76), value: isDropTargeted)
+            .scaleEffect(sourceHighlighted ? 1.02 : 1.0)
+            .animation(.spring(response: 0.35, dampingFraction: 0.76), value: sourceHighlighted)
 
-            // Carefulness Selector Bar
-            VStack(spacing: 7) {
-                HStack(spacing: 6) {
-                    ForEach(CarefulnessPreset.allCases) { preset in
-                        let selected = store.carefulness == preset
-                        Button {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-                                store.carefulness = preset
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: preset.icon)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text(preset.title)
-                                    .font(.system(size: 12.5, weight: selected ? .bold : .medium, design: .rounded))
-                            }
-                            .foregroundStyle(selected ? .white : .white.opacity(0.62))
-                            .padding(.horizontal, 15)
-                            .padding(.vertical, 7)
-                            .background {
-                                if selected {
-                                    Capsule(style: .continuous)
-                                        .fill(Color.white.opacity(0.16))
-                                        .overlay(
-                                            Capsule(style: .continuous)
-                                                .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
-                                        )
-                                        .matchedGeometryEffect(id: "carefulness_pill", in: namespace)
+            // Step 2: Liquid Glass "Into Your Folders" Destination Chooser & Drop Dock
+            destinationFoldersDock
+
+            // Carefulness Selector Bar + Primary Action CTA
+            VStack(spacing: 12) {
+                VStack(spacing: 5) {
+                    HStack(spacing: 6) {
+                        ForEach(CarefulnessPreset.allCases) { preset in
+                            let selected = store.carefulness == preset
+                            Button {
+                                withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                                    store.carefulness = preset
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: preset.icon)
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(preset.title)
+                                        .font(.system(size: 12, weight: selected ? .bold : .medium, design: .rounded))
+                                }
+                                .foregroundStyle(selected ? .white : .white.opacity(0.62))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background {
+                                    if selected {
+                                        Capsule(style: .continuous)
+                                            .fill(Color.white.opacity(0.16))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                                            )
+                                            .matchedGeometryEffect(id: "carefulness_pill", in: namespace)
+                                    }
                                 }
                             }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
-                }
-                .padding(4)
-                .glassSurface(cornerRadius: 999, borderOpacity: 0.20)
+                    .padding(3.5)
+                    .glassSurface(cornerRadius: 999, borderOpacity: 0.20)
 
-                Text(store.carefulness.subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.54))
+                    Text(store.carefulness.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.52))
+                }
+
+                if store.targetFolderURL == nil {
+                    Button {
+                        store.chooseFolderPanel()
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 14.5, weight: .bold))
+                            Text("Choose a Folder to Sift…")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                        }
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(
+                        GlowActionButtonStyle(
+                            accent: Color(red: 0.26, green: 0.56, blue: 0.98),
+                            secondaryAccent: Color(red: 0.14, green: 0.80, blue: 0.72)
+                        )
+                    )
+                } else {
+                    Button {
+                        store.startPreviewScan()
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 14.5, weight: .bold))
+                            Text("Sift & Preview")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                        }
+                        .padding(.horizontal, 32)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(
+                        GlowActionButtonStyle(
+                            accent: Color(red: 0.26, green: 0.56, blue: 0.98),
+                            secondaryAccent: Color(red: 0.14, green: 0.80, blue: 0.72)
+                        )
+                    )
+                    .disabled(store.totalTopLevelFilesInFolder == 0)
+                    .opacity(store.totalTopLevelFilesInFolder == 0 ? 0.45 : 1.0)
+                    .keyboardShortcut(.return, modifiers: [.command])
+                }
             }
 
-            // Primary Action CTA
-            if store.targetFolderURL == nil {
-                Button {
-                    store.chooseFolderPanel()
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 15, weight: .bold))
-                        Text("Choose a Folder to Sift…")
-                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
-                    }
-                    .padding(.horizontal, 30)
-                    .padding(.vertical, 13)
-                }
-                .buttonStyle(
-                    GlowActionButtonStyle(
-                        accent: Color(red: 0.26, green: 0.56, blue: 0.98),
-                        secondaryAccent: Color(red: 0.14, green: 0.80, blue: 0.72)
-                    )
-                )
-            } else {
-                Button {
-                    store.startPreviewScan()
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 15, weight: .bold))
-                        Text("Sift & Preview")
-                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
-                    }
-                    .padding(.horizontal, 34)
-                    .padding(.vertical, 13)
-                }
-                .buttonStyle(
-                    GlowActionButtonStyle(
-                        accent: Color(red: 0.26, green: 0.56, blue: 0.98),
-                        secondaryAccent: Color(red: 0.14, green: 0.80, blue: 0.72)
-                    )
-                )
-                .disabled(store.totalTopLevelFilesInFolder == 0)
-                .opacity(store.totalTopLevelFilesInFolder == 0 ? 0.45 : 1.0)
-                .keyboardShortcut(.return, modifiers: [.command])
-            }
-
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
         }
         .padding(.horizontal, 28)
+    }
+
+    private var destinationFoldersDock: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color(red: 0.28, green: 0.86, blue: 0.78))
+                    Text("INTO YOUR FOLDERS")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+                .fixedSize()
+
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.28))
+
+                Text(destinationSummaryLabel)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(
+                        isDestinationDropTargeted
+                            ? Color(red: 0.28, green: 0.92, blue: 0.76)
+                            : .white.opacity(0.56)
+                    )
+                    .lineLimit(1)
+                    .layoutPriority(-1)
+
+                Spacer(minLength: 8)
+
+                if store.hasAnyLinkedMacFolders {
+                    Button {
+                        store.toggleOnlyLinkedMacFolders()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: store.areOnlyLinkedFoldersEnabled ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("Only Mac Folders")
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(
+                            store.areOnlyLinkedFoldersEnabled
+                                ? Color(red: 0.30, green: 0.92, blue: 0.80)
+                                : .white.opacity(0.72)
+                        )
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    store.areOnlyLinkedFoldersEnabled
+                                        ? Color(red: 0.16, green: 0.82, blue: 0.72).opacity(0.18)
+                                        : Color.white.opacity(0.06)
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            store.areOnlyLinkedFoldersEnabled
+                                                ? Color(red: 0.26, green: 0.88, blue: 0.78).opacity(0.45)
+                                                : Color.white.opacity(0.12),
+                                            lineWidth: 0.8
+                                        )
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Sort exclusively into the Mac folders you picked, leaving everything else untouched")
+                }
+
+                Button {
+                    store.chooseDestinationFoldersFromMac()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Choose Folders…")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.22, green: 0.62, blue: 0.96).opacity(0.38),
+                                        Color(red: 0.14, green: 0.80, blue: 0.70).opacity(0.38)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color(red: 0.32, green: 0.86, blue: 0.88).opacity(0.55), lineWidth: 0.9)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Pick one or more existing folders on your Mac to sort items into")
+
+                Button {
+                    store.openCustomizeList()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 26, height: 26)
+                        .background(
+                            Circle()
+                                .fill(Color.white.opacity(0.07))
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Manage all destination folders & sorting rules (⌘,)")
+            }
+
+            // Wraps all destination folders visibly across multiple rows (and falls back to mouse-wheel vertical scroll if 16+ folders are added)
+            ViewThatFits(in: .vertical) {
+                destinationChipsGrid
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    destinationChipsGrid
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 4)
+                }
+                .frame(maxHeight: 138)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(maxWidth: 720)
+        .glassSurface(
+            cornerRadius: 22,
+            tint: isDestinationDropTargeted ? Color(red: 0.16, green: 0.88, blue: 0.74) : Color(red: 0.22, green: 0.72, blue: 0.88),
+            tintOpacity: isDestinationDropTargeted ? 0.12 : 0.03,
+            borderOpacity: isDestinationDropTargeted ? 0.60 : 0.24,
+            isHighlighted: isDestinationDropTargeted
+        )
+        .scaleEffect(isDestinationDropTargeted ? 1.018 : 1.0)
+        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isDestinationDropTargeted)
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDestinationDropTargeted) { providers in
+            guard !providers.isEmpty else { return false }
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async {
+                        store.addDestinationFoldersFromURLs([url])
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    private var destinationChipsGrid: some View {
+        FlowWrapLayout(horizontalSpacing: 7, verticalSpacing: 7, rowAlignment: .leading) {
+            ForEach(store.orderedDestinationTags) { tag in
+                destinationChip(tag)
+            }
+
+            Button {
+                store.chooseDestinationFoldersFromMac()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .bold))
+                    Text("Add Folder")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.white.opacity(0.72))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule(style: .continuous)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .foregroundStyle(Color.white.opacity(0.24))
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Add one or more folders from your Mac")
+        }
+    }
+
+    private func destinationChip(_ tag: TagRule) -> some View {
+        let color = TagPalette.forTag(tag).swiftUIColor
+        let enabled = tag.isEnabled
+        let customAbbr = tag.abbreviatedTargetLabel
+        let isMacLinked = customAbbr != nil
+        let borderTint = isMacLinked ? Color(red: 0.24, green: 0.88, blue: 0.78) : color
+
+        return HStack(spacing: 5) {
+            Button {
+                store.toggleCategory(tag.key)
+            } label: {
+                Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(enabled ? (isMacLinked ? Color(red: 0.28, green: 0.90, blue: 0.78) : color) : .white.opacity(0.30))
+            }
+            .buttonStyle(.plain)
+            .help(enabled ? "Pause \(tag.path)" : "Enable \(tag.path)")
+
+            Menu {
+                if let customAbbr, let customURL = tag.resolvedCustomTargetURL {
+                    Button {
+                        NSWorkspace.shared.open(customURL)
+                    } label: {
+                        Label("Open \(customAbbr) in Finder", systemImage: "arrow.up.forward.square")
+                    }
+
+                    Button {
+                        store.chooseTargetFolderForCategory(tag.key)
+                    } label: {
+                        Label("Change Mac Folder…", systemImage: "folder.badge.gearshape")
+                    }
+
+                    Button {
+                        store.setCategoryTargetFolder(tag.key, url: nil)
+                    } label: {
+                        Label("Use Subfolder Inside Scanned Folder", systemImage: "arrow.uturn.backward")
+                    }
+                } else {
+                    Button {
+                        store.chooseTargetFolderForCategory(tag.key)
+                    } label: {
+                        Label("Point to Folder on Mac…", systemImage: "folder.badge.plus")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    store.openEditorForCategory(tag.key)
+                } label: {
+                    Label("Edit Clues, Name & Icon…", systemImage: "slider.horizontal.3")
+                }
+
+                Button {
+                    store.toggleCategory(tag.key)
+                } label: {
+                    Label(
+                        enabled ? "Pause Folder" : "Enable Folder",
+                        systemImage: enabled ? "pause.circle" : "checkmark.circle"
+                    )
+                }
+
+                if !tag.isBuiltInCategory {
+                    Divider()
+                    Button(role: .destructive) {
+                        store.removeCustomCategory(tag.key)
+                    } label: {
+                        Label("Remove Folder", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Label(tag.path, systemImage: TagPalette.iconForTag(tag))
+                    .font(.system(size: 11.5, weight: enabled ? .semibold : .medium, design: .rounded))
+                    .foregroundStyle(enabled ? .white : .white.opacity(0.45))
+                    .lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 7)
+        .padding(.vertical, 5.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(enabled ? borderTint.opacity(isMacLinked ? 0.18 : 0.11) : Color.white.opacity(0.035))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            enabled ? borderTint.opacity(isMacLinked ? 0.52 : 0.28) : Color.white.opacity(0.08),
+                            lineWidth: isMacLinked && enabled ? 1.1 : 0.9
+                        )
+                )
+        )
+        .help(
+            customAbbr.map { "\(tag.path) → \($0)" }
+                ?? "\(tag.path) (subfolder inside scanned folder)"
+        )
     }
 
     private func quickFolderPill(title: String, icon: String, url: URL) -> some View {
@@ -811,9 +1130,8 @@ struct FlowScanningStageView: View {
                     .foregroundStyle(.white.opacity(0.62))
             }
 
-            // Active File Glass Card with Sweeping Light Beam
             HStack(spacing: 14) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: store.currentScanningPath))
+                Image(nsImage: FileIconCache.shared.icon(forPath: store.currentScanningPath))
                     .resizable()
                     .interpolation(.high)
                     .frame(width: 38, height: 38)
@@ -832,7 +1150,7 @@ struct FlowScanningStageView: View {
 
                 Spacer()
 
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     let angle = (timeline.date.timeIntervalSinceReferenceDate * 260.0).truncatingRemainder(dividingBy: 360.0)
                     Circle()
                         .trim(from: 0.12, to: 0.78)
@@ -916,6 +1234,7 @@ struct FlowScanningStageView: View {
                     .padding(.vertical, 8)
             }
             .buttonStyle(TranslucentGlassButtonStyle())
+            .help("Stop scanning (Esc)")
 
             Spacer(minLength: 10)
         }
@@ -949,6 +1268,7 @@ struct FlowReviewStageView: View {
                         LazyVGrid(columns: columns, spacing: 14) {
                             ForEach(Array(store.folderStacks.enumerated()), id: \.element.id) { index, group in
                                 FolderStackGlassCard(
+                                    store: store,
                                     group: group,
                                     entranceDelay: Double(index) * 0.045,
                                     onInspect: {
@@ -1110,6 +1430,7 @@ struct FlowReviewStageView: View {
                 .padding(.vertical, 10)
             }
             .buttonStyle(TranslucentGlassButtonStyle())
+            .help("Go back and choose another folder (Esc)")
 
             Button {
                 store.startPreviewScan()
@@ -1124,6 +1445,7 @@ struct FlowReviewStageView: View {
                 .padding(.vertical, 10)
             }
             .buttonStyle(TranslucentGlassButtonStyle())
+            .help("Re-scan folder (⌘R)")
 
             Spacer()
 
@@ -1155,6 +1477,7 @@ struct FlowReviewStageView: View {
             )
             .disabled(store.willMoveCount == 0)
             .opacity(store.willMoveCount == 0 ? 0.42 : 1.0)
+            .help("Move selected files into their destination folders (⌘↩)")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
@@ -1163,6 +1486,7 @@ struct FlowReviewStageView: View {
 }
 
 struct FolderStackGlassCard: View {
+    @Bindable var store: FlowStore
     let group: FolderStackGroup
     let entranceDelay: Double
     let onInspect: () -> Void
@@ -1183,11 +1507,21 @@ struct FolderStackGlassCard: View {
         return "\(names[0]), \(names[1]) +\(names.count - 2) more"
     }
 
+    private var subtitleCountText: String {
+        if group.isAllSelected {
+            return "\(group.totalCount) file\(group.totalCount == 1 ? "" : "s") ready"
+        }
+        if group.isAnySelected {
+            return "\(group.selectedCount) of \(group.totalCount) selected"
+        }
+        return "Paused · staying in place"
+    }
+
     var body: some View {
         let active = group.isAnySelected
         VStack(alignment: .leading, spacing: 12) {
-            // Row 1: Category Icon + Title + Move/Skip Pill (fixed 40pt height)
-            HStack(spacing: 11) {
+            // Row 1: Category Icon + Title + Destination Folder Menu + Move/Skip Pill (fixed 40pt height)
+            HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
                         .fill(accent.opacity(active ? 0.24 : 0.10))
@@ -1207,18 +1541,32 @@ struct FolderStackGlassCard: View {
                         .foregroundStyle(active ? .white : .white.opacity(0.55))
                         .lineLimit(1)
 
-                    Text(
-                        group.isAllSelected
-                            ? "\(group.totalCount) file\(group.totalCount == 1 ? "" : "s") ready"
-                            : (active ? "\(group.selectedCount) of \(group.totalCount) selected" : "Paused · staying in place")
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(active ? .white.opacity(0.66) : .white.opacity(0.42))
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(subtitleCountText)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(active ? .white.opacity(0.66) : .white.opacity(0.42))
+                            .contentTransition(.numericText())
+                            .lineLimit(1)
+
+                        if let target = group.targetLabel {
+                            Text("·")
+                                .foregroundStyle(.white.opacity(0.30))
+                            Text(target)
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(
+                                    active
+                                        ? Color(red: 0.34, green: 0.90, blue: 0.80)
+                                        : .white.opacity(0.38)
+                                )
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
+
+                cardDestinationMenu
 
                 Button(action: onToggleAll) {
                     HStack(spacing: 5) {
@@ -1260,56 +1608,40 @@ struct FolderStackGlassCard: View {
 
             Spacer(minLength: 0)
 
-            // Row 3: Always-present 26pt Footer Strip (subfolders OR destination + total size)
+            // Row 3: Always-present 26pt Footer Strip (subfolders OR destination + total size, never horizontally clipped)
             Group {
                 if !group.subfolderPills.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(group.subfolderPills) { pill in
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.turn.down.right")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(accent.opacity(0.85))
-                                    Text(pill.name)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.white.opacity(0.84))
-                                    Text("\(pill.count)")
-                                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                        .foregroundStyle(accent)
-                                }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule()
-                                        .fill(Color.white.opacity(0.065))
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
-                                        )
-                                )
-                            }
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        subfolderFooterRow(maxVisible: 2)
+                        subfolderFooterRow(maxVisible: 1)
                     }
                 } else {
                     HStack(spacing: 6) {
                         HStack(spacing: 4) {
-                            Image(systemName: "arrow.turn.down.right")
+                            Image(systemName: group.isCustomTarget ? "folder.fill" : "arrow.turn.down.right")
                                 .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(accent.opacity(0.85))
-                            Text(group.title)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.80))
+                                .foregroundStyle(
+                                    group.isCustomTarget
+                                        ? Color(red: 0.34, green: 0.90, blue: 0.80)
+                                        : accent.opacity(0.85)
+                                )
+                            Text(group.targetLabel ?? group.title)
+                                .font(.system(size: 11, weight: .medium, design: group.isCustomTarget ? .monospaced : .default))
+                                .foregroundStyle(.white.opacity(0.82))
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(
                             Capsule()
-                                .fill(Color.white.opacity(0.065))
+                                .fill(group.isCustomTarget ? Color(red: 0.16, green: 0.82, blue: 0.72).opacity(0.13) : Color.white.opacity(0.065))
                                 .overlay(
                                     Capsule()
-                                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                                        .strokeBorder(
+                                            group.isCustomTarget ? Color(red: 0.24, green: 0.88, blue: 0.78).opacity(0.34) : Color.white.opacity(0.12),
+                                            lineWidth: 0.8
+                                        )
                                 )
                         )
 
@@ -1360,6 +1692,132 @@ struct FolderStackGlassCard: View {
             withAnimation(.spring(response: 0.48, dampingFraction: 0.80).delay(entranceDelay)) {
                 appeared = true
             }
+        }
+    }
+
+    private var cardDestinationMenu: some View {
+        let rule = store.tagRule(for: group.tagKey)
+        return Menu {
+            Button {
+                store.chooseTargetFolderForCategory(group.tagKey)
+            } label: {
+                Label(
+                    group.isCustomTarget ? "Change Mac Folder…" : "Choose Folder on Mac…",
+                    systemImage: "folder.badge.plus"
+                )
+            }
+
+            if let customURL = rule?.resolvedCustomTargetURL {
+                Button {
+                    NSWorkspace.shared.open(customURL)
+                } label: {
+                    Label("Open Destination in Finder", systemImage: "arrow.up.forward.square")
+                }
+
+                Button {
+                    store.setCategoryTargetFolder(group.tagKey, url: nil)
+                } label: {
+                    Label("Use Subfolder Inside \(store.selectedFolderDisplayName)", systemImage: "arrow.uturn.backward")
+                }
+            }
+
+            Divider()
+
+            Button {
+                store.openEditorForCategory(group.tagKey)
+            } label: {
+                Label("Edit Folder Settings…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            Image(systemName: group.isCustomTarget ? "folder.fill.badge.gearshape" : "folder.badge.plus")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(
+                    group.isCustomTarget
+                        ? Color(red: 0.34, green: 0.90, blue: 0.80)
+                        : .white.opacity(0.68)
+                )
+                .frame(width: 27, height: 27)
+                .background(
+                    Circle()
+                        .fill(
+                            group.isCustomTarget
+                                ? Color(red: 0.16, green: 0.82, blue: 0.72).opacity(0.18)
+                                : Color.white.opacity(0.06)
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    group.isCustomTarget
+                                        ? Color(red: 0.24, green: 0.88, blue: 0.78).opacity(0.45)
+                                        : Color.white.opacity(0.14),
+                                    lineWidth: 0.8
+                                )
+                        )
+                )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Choose where on your Mac \(group.title) files should be placed")
+    }
+
+    private func subfolderFooterRow(maxVisible: Int) -> some View {
+        let visible = Array(group.subfolderPills.prefix(maxVisible))
+        let overflowCount = max(0, group.subfolderPills.count - visible.count)
+
+        return HStack(spacing: 6) {
+            ForEach(visible) { pill in
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(accent.opacity(0.85))
+                    Text(pill.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .lineLimit(1)
+                    Text("\(pill.count)")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(accent)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(Color.white.opacity(0.065))
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                        )
+                )
+            }
+
+            if overflowCount > 0 {
+                Text("+\(overflowCount) more")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(0.05))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                            )
+                    )
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 3) {
+                Text("Inspect")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .bold))
+            }
+            .fixedSize()
+            .foregroundStyle(.white.opacity(isHovered ? 0.80 : 0.42))
         }
     }
 }
@@ -1415,38 +1873,17 @@ struct FlowCompletedStageView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                // Clickable Destination Folder Chips
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(summary.folders) { folder in
-                            let color = store.tagRule(for: folder.tagKey).map { TagPalette.forTag($0).swiftUIColor }
-                                ?? Color(red: 0.24, green: 0.82, blue: 0.68)
-                            Button {
-                                NSWorkspace.shared.open(folder.folderURL)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(color)
-                                        .frame(width: 7.5, height: 7.5)
-                                    Text(folder.relPath.replacingOccurrences(of: "/", with: " › "))
-                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(.white)
-                                    Text("\(folder.count)")
-                                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                                        .foregroundStyle(color)
-                                    Image(systemName: "arrow.up.forward")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(.white.opacity(0.45))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .glassSurface(cornerRadius: 999, tint: color, tintOpacity: 0.06, borderOpacity: 0.28)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Open \(folder.relPath) in Finder")
-                        }
+                // Clickable Destination Folder Chips (wrapped cleanly across rows, with vertical scroll fallback)
+                ViewThatFits(in: .vertical) {
+                    completedFoldersWrapGrid
+                        .frame(maxWidth: .infinity)
+
+                    ScrollView(.vertical, showsIndicators: true) {
+                        completedFoldersWrapGrid
+                            .frame(maxWidth: .infinity)
+                            .padding(.trailing, 4)
                     }
-                    .padding(.horizontal, 6)
+                    .frame(maxHeight: 140)
                 }
 
                 HStack(spacing: 12) {
@@ -1483,6 +1920,7 @@ struct FlowCompletedStageView: View {
                             .padding(.vertical, 11)
                         }
                         .buttonStyle(TranslucentGlassButtonStyle())
+                        .help("Undo & put moved files back (⌘Z)")
                     }
 
                     Button {
@@ -1494,12 +1932,13 @@ struct FlowCompletedStageView: View {
                             .padding(.vertical, 11)
                     }
                     .buttonStyle(TranslucentGlassButtonStyle())
+                    .help("Return to folder picker (Esc)")
                 }
                 .padding(.top, 4)
             }
             .padding(.horizontal, 40)
             .padding(.vertical, 36)
-            .frame(maxWidth: 640)
+            .frame(maxWidth: 680)
             .glassSurface(
                 cornerRadius: 30,
                 tint: Color(red: 0.14, green: 0.80, blue: 0.58),
@@ -1512,6 +1951,40 @@ struct FlowCompletedStageView: View {
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 sealBounce.toggle()
+            }
+        }
+    }
+
+    private var completedFoldersWrapGrid: some View {
+        FlowWrapLayout(horizontalSpacing: 8, verticalSpacing: 8, rowAlignment: .center) {
+            ForEach(summary.folders) { folder in
+                let color = store.tagRule(for: folder.tagKey).map { TagPalette.forTag($0).swiftUIColor }
+                    ?? Color(red: 0.24, green: 0.82, blue: 0.68)
+                Button {
+                    NSWorkspace.shared.open(folder.folderURL)
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(color)
+                            .frame(width: 7.5, height: 7.5)
+                        Text(folder.relPath.replacingOccurrences(of: "/", with: " › "))
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text("\(folder.count)")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(color)
+                        Image(systemName: "arrow.up.forward")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .glassSurface(cornerRadius: 999, tint: color, tintOpacity: 0.06, borderOpacity: 0.28)
+                }
+                .buttonStyle(.plain)
+                .help("Open \(folder.relPath) in Finder")
             }
         }
     }

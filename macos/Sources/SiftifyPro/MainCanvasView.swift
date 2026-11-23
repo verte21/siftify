@@ -78,7 +78,7 @@ struct MainCanvasView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: store.targetFolderURL.path))
+                Image(nsImage: FileIconCache.shared.icon(forPath: store.targetFolderURL.path))
                     .resizable()
                     .frame(width: 22, height: 22)
 
@@ -587,7 +587,7 @@ struct FileResultRow: View {
             .buttonStyle(.plain)
             .help(decision.shouldMove ? "Click to keep file in place" : "Click to include file in move batch")
 
-            Image(nsImage: NSWorkspace.shared.icon(forFile: item.xray.path))
+            Image(nsImage: FileIconCache.shared.icon(forPath: item.xray.path))
                 .resizable()
                 .frame(width: 26, height: 26)
 
@@ -751,7 +751,7 @@ struct FileInspectorPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.xray.path))
+                    Image(nsImage: FileIconCache.shared.icon(forPath: item.xray.path))
                         .resizable()
                         .frame(width: 36, height: 36)
 

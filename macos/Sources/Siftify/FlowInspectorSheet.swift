@@ -55,8 +55,9 @@ struct FlowStackDetailOverlay: View {
         ZStack {
             Color.black.opacity(0.52)
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
                 .onTapGesture {
-                    onClose()
+                    // Absorb clicks outside the pane without closing it
                 }
 
             VStack(spacing: 0) {
@@ -126,7 +127,6 @@ struct FlowStackDetailOverlay: View {
                             .padding(.vertical, 8)
                     }
                     .buttonStyle(GlowActionButtonStyle(accent: accentColor, secondaryAccent: accentColor.opacity(0.8)))
-                    .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 14)
@@ -169,6 +169,34 @@ struct FlowStackDetailOverlay: View {
 
             Spacer()
 
+            if let g = groupData {
+                stackDestinationMenu(for: g)
+            }
+
+            if store.availableInspectorTargets.count > 1 {
+                HStack(spacing: 4) {
+                    Button {
+                        store.stepInspectorTarget(delta: -1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(TranslucentGlassButtonStyle())
+                    .help("Previous Folder Stack (←)")
+
+                    Button {
+                        store.stepInspectorTarget(delta: 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(TranslucentGlassButtonStyle())
+                    .help("Next Folder Stack (→)")
+                }
+            }
+
             Button {
                 onClose()
             } label: {
@@ -177,8 +205,78 @@ struct FlowStackDetailOverlay: View {
                     .frame(width: 30, height: 30)
             }
             .buttonStyle(TranslucentGlassButtonStyle())
-            .help("Close")
+            .help("Close (Esc)")
         }
+    }
+
+    private func stackDestinationMenu(for g: FolderStackGroup) -> some View {
+        let rule = store.tagRule(for: g.tagKey)
+        let customAbbr = rule?.abbreviatedTargetLabel
+        let fallbackLabel = "Inside \(store.selectedFolderDisplayName)/\(g.title)"
+
+        return Menu {
+            Button {
+                store.chooseTargetFolderForCategory(g.tagKey)
+            } label: {
+                Label("Choose Folder on Mac…", systemImage: "folder.badge.plus")
+            }
+
+            if let customURL = rule?.resolvedCustomTargetURL {
+                Button {
+                    NSWorkspace.shared.open(customURL)
+                } label: {
+                    Label("Open Destination in Finder", systemImage: "arrow.up.forward.square")
+                }
+
+                Button {
+                    store.setCategoryTargetFolder(g.tagKey, url: nil)
+                } label: {
+                    Label("Use Subfolder Inside \(store.selectedFolderDisplayName)", systemImage: "arrow.uturn.backward")
+                }
+            }
+
+            Divider()
+
+            Button {
+                onClose()
+                store.openEditorForCategory(g.tagKey)
+            } label: {
+                Label("Edit Folder Settings…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: customAbbr != nil ? "folder.fill" : "arrow.turn.down.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(customAbbr != nil ? Color(red: 0.30, green: 0.90, blue: 0.80) : accentColor)
+
+                Text(customAbbr ?? fallbackLabel)
+                    .font(.system(size: 11.5, weight: .semibold, design: customAbbr != nil ? .monospaced : .rounded))
+                    .foregroundStyle(.white.opacity(0.90))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 210, alignment: .leading)
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(customAbbr != nil ? Color(red: 0.16, green: 0.82, blue: 0.72).opacity(0.16) : Color.white.opacity(0.08))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                customAbbr != nil ? Color(red: 0.24, green: 0.88, blue: 0.78).opacity(0.45) : Color.white.opacity(0.16),
+                                lineWidth: 0.9
+                            )
+                    )
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Choose where files in \(g.title) are placed on your Mac")
     }
 }
 
@@ -219,7 +317,7 @@ struct FlowDetailFileRow: View {
             .buttonStyle(.plain)
             .help(decision.shouldMove ? "Keep this file in place" : "Include this file when organizing")
 
-            Image(nsImage: NSWorkspace.shared.icon(forFile: item.xray.path))
+            Image(nsImage: FileIconCache.shared.icon(forPath: item.xray.path))
                 .resizable()
                 .interpolation(.high)
                 .frame(width: 32, height: 32)
@@ -288,22 +386,24 @@ struct FlowDetailFileRow: View {
     }
 
     private var destinationMenu: some View {
-        Menu {
-            Button("Suggested (\(decision.destinationRelPath.replacingOccurrences(of: "/", with: " › ")))") {
+        let currentLabel = decision.displayDestinationLabel(config: store.config)
+        return Menu {
+            Button("Suggested (\(store.config.folders[item.topKey]?.path ?? item.topKey))") {
                 store.setManualDestination(itemID: item.id, relPath: nil, tagKey: nil)
             }
             Button("Keep Where It Is") {
                 store.setManualDestination(itemID: item.id, relPath: "__leave__", tagKey: nil)
             }
             Divider()
-            ForEach(store.config.sortedTags) { tag in
-                let subs = tag.sortedSubtags
+            ForEach(store.orderedDestinationTags) { tag in
+                let tagDisplay = tag.abbreviatedTargetLabel.map { "\(tag.path) (\($0))" } ?? tag.path
+                let subs = tag.allowsSubfolders ? tag.sortedSubtags : []
                 if subs.isEmpty {
-                    Button(tag.path) {
+                    Button(tagDisplay) {
                         store.setManualDestination(itemID: item.id, relPath: tag.path, tagKey: tag.key)
                     }
                 } else {
-                    Menu(tag.path) {
+                    Menu(tagDisplay) {
                         ForEach(subs) { sub in
                             Button(sub.path) {
                                 store.setManualDestination(
@@ -324,19 +424,23 @@ struct FlowDetailFileRow: View {
                     }
                 }
             }
+            Divider()
+            Button {
+                store.chooseCustomFolderForItem(item.id)
+            } label: {
+                Label("Choose Any Folder on Mac…", systemImage: "folder.badge.plus")
+            }
         } label: {
             HStack(spacing: 5) {
                 Circle()
                     .fill(decision.shouldMove ? accentColor : Color.white.opacity(0.35))
                     .frame(width: 7, height: 7)
-                Text(
-                    decision.shouldMove
-                        ? decision.destinationRelPath.replacingOccurrences(of: "/", with: " › ")
-                        : "Keep in place"
-                )
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(1)
+                Text(decision.shouldMove ? currentLabel : "Keep in place")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 220, alignment: .trailing)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)

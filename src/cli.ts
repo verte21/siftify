@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -9,12 +9,22 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { cpus, homedir, totalmem } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const XRAY_BIN = join(REPO_ROOT, "bin", "file-xray");
+const XRAY_SOURCES = [
+  join(REPO_ROOT, "macos", "Sources", "SiftifyCore", "HardwareRuntimeProfile.swift"),
+  join(REPO_ROOT, "macos", "Sources", "SiftifyCore", "FileXRayModels.swift"),
+  join(REPO_ROOT, "macos", "Sources", "SiftifyCore", "ZipArchiveReader.swift"),
+  join(REPO_ROOT, "macos", "Sources", "SiftifyCore", "FileXRayExtractor.swift"),
+  join(REPO_ROOT, "swift", "FileXRay.swift"),
+];
 const CONFIG_PATH = join(REPO_ROOT, "siftify.config.json");
 const HISTORY_DIR = join(REPO_ROOT, ".siftify-history");
 const LATEST_HISTORY = join(HISTORY_DIR, "latest.json");
@@ -65,6 +75,8 @@ interface FileXRay {
   pageCount?: number | null;
   durationSeconds?: number | null;
   dimensions?: string | null;
+  captureDevice?: string | null;
+  isScreenCapture?: boolean | null;
   visionTags: string[];
   archiveEntries: string[];
   extractionMethod?: string | null;
@@ -98,32 +110,95 @@ function expandHome(p: string): string {
 }
 
 function ensureXRayBinary() {
-  if (!existsSync(XRAY_BIN)) {
+  let needsCompile = !existsSync(XRAY_BIN);
+  if (!needsCompile) {
+    const binMtime = statSync(XRAY_BIN).mtimeMs;
+    needsCompile = XRAY_SOURCES.some((src) => existsSync(src) && statSync(src).mtimeMs > binMtime);
+  }
+  if (needsCompile) {
     console.log(`${DIM}Compiling native macOS FileXRay helper...${RESET}`);
     mkdirSync(dirname(XRAY_BIN), { recursive: true });
-    execFileSync("swiftc", ["-O", join(REPO_ROOT, "swift", "FileXRay.swift"), "-o", XRAY_BIN], {
+    execFileSync("swiftc", ["-O", "-parse-as-library", ...XRAY_SOURCES, "-o", XRAY_BIN], {
       stdio: "inherit",
     });
   }
 }
 
+function resolveCliHardwareProfile(): { classifierConcurrency: number; xrayBatchSize: number } {
+  const cpuCount = Math.max(2, cpus().length);
+  const ramGiB = totalmem() / 1_073_741_824;
+
+  let computedConcurrency: number;
+  if (ramGiB < 11) {
+    computedConcurrency = 1;
+  } else if (ramGiB <= 56 || cpuCount < 16) {
+    computedConcurrency = 2;
+  } else {
+    computedConcurrency = 3;
+  }
+
+  const envOverride = process.env.SIFTIFY_CONCURRENCY ? Number(process.env.SIFTIFY_CONCURRENCY) : NaN;
+  const classifierConcurrency = Number.isFinite(envOverride) && envOverride >= 1
+    ? Math.min(8, Math.floor(envOverride))
+    : computedConcurrency;
+
+  const xrayBatchSize = Math.min(48, Math.max(20, classifierConcurrency * 12));
+  return { classifierConcurrency, xrayBatchSize };
+}
+
+function compactDownloadUrls(rawUrls: string[]): string[] {
+  const cleaned: string[] = [];
+  for (const raw of rawUrls) {
+    if (!raw) continue;
+    let candidate = raw;
+    try {
+      const parsed = new URL(raw);
+      const host = parsed.hostname.replace(/^www\./, "");
+      const path = parsed.pathname.replace(/^\/+|\/+$/g, "");
+      const joined = path ? `${host}/${path}` : host;
+      candidate = joined.length > 96 ? `${joined.slice(0, 96)}…` : joined;
+    } catch {
+      candidate = raw.length > 96 ? `${raw.slice(0, 96)}…` : raw;
+    }
+    if (!cleaned.includes(candidate)) {
+      cleaned.push(candidate);
+      if (cleaned.length >= 2) break;
+    }
+  }
+  return cleaned;
+}
+
+function compactPreviewForClassifier(preview: string, maxChars = 760): string {
+  if (preview.length <= maxChars) return preview;
+  const head = preview.slice(0, 560).trim();
+  const tail = preview.slice(-180).trim();
+  return `${head}\n…\n${tail}`;
+}
+
+function capText(text: string, maxChars: number): string {
+  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
+}
+
 function buildCompactState(x: FileXRay): Record<string, unknown> {
   const state: Record<string, unknown> = {
-    filename: x.filename,
+    filename: capText(x.filename, 180),
     extension: x.ext ? `.${x.ext}` : "(none)",
     size_kb: Math.round((x.sizeBytes / 1024) * 10) / 10,
   };
-  if (x.uti) state.macos_type = x.uti;
-  if (x.downloadedFrom.length > 0) state.downloaded_from_urls = x.downloadedFrom;
-  if (x.spotlightTitle) state.document_title = x.spotlightTitle;
-  if (x.authors && x.authors.length > 0) state.authors = x.authors;
-  if (x.subject) state.document_subject = x.subject;
+  if (x.uti) state.macos_type = capText(x.uti, 80);
+  const cleanUrls = compactDownloadUrls(x.downloadedFrom);
+  if (cleanUrls.length > 0) state.downloaded_from_urls = cleanUrls;
+  if (x.spotlightTitle) state.document_title = capText(x.spotlightTitle, 180);
+  if (x.authors && x.authors.length > 0) state.authors = x.authors.slice(0, 4).map((a) => capText(a, 60));
+  if (x.subject) state.document_subject = capText(x.subject, 200);
   if (typeof x.pageCount === "number") state.page_or_slide_count = x.pageCount;
   if (x.dimensions) state.dimensions = x.dimensions;
+  if (x.captureDevice) state.camera_exif = capText(x.captureDevice, 100);
+  if (x.isScreenCapture === true) state.is_screen_capture = true;
   if (typeof x.durationSeconds === "number") state.duration_sec = Math.round(x.durationSeconds * 10) / 10;
-  if (x.visionTags.length > 0) state.visual_scene_tags = x.visionTags;
-  if (x.archiveEntries.length > 0) state.archive_contents = x.archiveEntries;
-  if (x.textPreview) state.extracted_content_preview = x.textPreview;
+  if (x.visionTags.length > 0) state.visual_scene_tags = x.visionTags.slice(0, 5);
+  if (x.archiveEntries.length > 0) state.archive_contents = x.archiveEntries.slice(0, 15).map((e) => capText(e, 80));
+  if (x.textPreview) state.extracted_content_preview = compactPreviewForClassifier(x.textPreview, 760);
   return state;
 }
 
@@ -247,8 +322,8 @@ ${BOLD}Usage:${RESET}
   bun run sift --undo
 
 ${BOLD}Options:${RESET}
-  --all                Inspect all top-level files in <folder> (no 40-file cap)
-  --limit <N>          Max files to inspect (default: 40 unless --all is set)
+  --all                Inspect all top-level files in <folder> (default)
+  --limit <N>          Optional cap on max files to inspect (default: all files)
   --sort <newest|name> File inspection order (default: newest)
   --apply              Actually move high-confidence files (default is safe dry-run)
   --strictness <cost>  Cost of a wrong move vs defer=1 (default from siftify.config.json: 2.2 => >=54.5%)
@@ -258,7 +333,17 @@ ${BOLD}Options:${RESET}
 `);
 }
 
-const XRAY_BATCH_SIZE = 20;
+async function extractXRayChunk(chunk: string[]): Promise<{ xrays: FileXRay[]; elapsedMs: number }> {
+  const xrayT0 = performance.now();
+  const { stdout } = await execFileAsync(XRAY_BIN, chunk, {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  return {
+    xrays: JSON.parse(stdout) as FileXRay[],
+    elapsedMs: Math.round(performance.now() - xrayT0),
+  };
+}
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -275,7 +360,7 @@ async function main() {
   const allFiles = argv.includes("--all");
   const jsonOut = argv.includes("--json");
   const limitIdx = argv.indexOf("--limit");
-  const limit = allFiles ? Infinity : limitIdx !== -1 ? Number(argv[limitIdx + 1]) : 40;
+  const limit = allFiles ? Infinity : limitIdx !== -1 ? Number(argv[limitIdx + 1]) : Infinity;
   const sortIdx = argv.indexOf("--sort");
   const sortMode = sortIdx !== -1 ? argv[sortIdx + 1] : "newest";
   const strictIdx = argv.indexOf("--strictness");
@@ -399,150 +484,192 @@ async function main() {
 
   const movesToRecord: MoveRecord[] = [];
   let xrayMs = 0;
-  let processed = 0;
   const countWidth = String(entries.length).length;
+  const { classifierConcurrency, xrayBatchSize } = resolveCliHardwareProfile();
 
-  for (let offset = 0; offset < entries.length; offset += XRAY_BATCH_SIZE) {
-    const chunk = entries.slice(offset, offset + XRAY_BATCH_SIZE);
-    const xrayT0 = performance.now();
-    const xrayRaw = execFileSync(XRAY_BIN, chunk, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
-    const xrays = JSON.parse(xrayRaw) as FileXRay[];
-    xrayMs += Math.round(performance.now() - xrayT0);
+  const chunks: string[][] = [];
+  for (let offset = 0; offset < entries.length; offset += xrayBatchSize) {
+    chunks.push(entries.slice(offset, offset + xrayBatchSize));
+  }
 
-    for (const x of xrays) {
-      processed++;
-      const state = buildCompactState(x);
-      const t0 = performance.now();
-      const res = await fetch(`${baseUrl}/v1/systemone`, {
+  type ClassifiedEntry = {
+    x: FileXRay;
+    signals: string;
+    isDeferred: boolean;
+    effectiveKey: string;
+    subfolderKey?: string;
+    folderPath: string;
+    conf: number;
+    elapsedMs: number;
+  };
+
+  async function classifySingleXRay(x: FileXRay): Promise<ClassifiedEntry> {
+    const state = buildCompactState(x);
+    const t0 = performance.now();
+    const res = await fetch(`${baseUrl}/v1/systemone`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        state,
+        questions: {
+          destination: {
+            type: "act",
+            instructions:
+              "Select the single destination folder where this macOS file clearly belongs based on its filename, extension, download URL, camera EXIF, visual scene tags, OCR/text preview, and metadata.",
+            criteria,
+            costs: {
+              wrong: wrongCost,
+              defer: deferCost,
+            },
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Classifier HTTP ${res.status}: ${await res.text()}`);
+    }
+    const data = (await res.json()) as {
+      answers: Record<string, ClassifierActAnswer>;
+    };
+
+    const topDecision = parseActDecision(data.answers.destination, config.folders);
+    let isDeferred = topDecision.isDeferred;
+    const effectiveKey = topDecision.effectiveKey;
+    const parentRule = config.folders[effectiveKey];
+    if (parentRule && parentRule.enabled === false) {
+      isDeferred = true;
+    }
+    let folderPath = parentRule?.path ?? effectiveKey;
+    let conf = topDecision.confidence;
+    let subfolderKey: string | undefined;
+
+    if (!isDeferred && parentRule?.enabled !== false && parentRule?.subfolders && subCriteriaByParent[effectiveKey]) {
+      const subQName = `sub_${effectiveKey}`;
+      const subRes = await fetch(`${baseUrl}/v1/systemone`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           state,
           questions: {
-            destination: {
+            [subQName]: {
               type: "act",
               instructions:
-                "Select the single destination folder where this macOS file clearly belongs based on its filename, download URL, OCR/text preview, and metadata.",
-              criteria,
+                "Analyze the extracted document text, title, page count, and structure to select the single most accurate content subfolder.",
+              criteria: subCriteriaByParent[effectiveKey],
               costs: {
-                wrong: wrongCost,
+                wrong: parentRule.subCostWrong ?? 1.8,
                 defer: deferCost,
               },
             },
           },
         }),
       });
-
-      if (!res.ok) {
-        throw new Error(`Classifier HTTP ${res.status}: ${await res.text()}`);
-      }
-      const data = (await res.json()) as {
-        answers: Record<string, ClassifierActAnswer>;
-      };
-
-      const topDecision = parseActDecision(data.answers.destination, config.folders);
-      let isDeferred = topDecision.isDeferred;
-      const effectiveKey = topDecision.effectiveKey;
-      const parentRule = config.folders[effectiveKey];
-      if (parentRule && parentRule.enabled === false) {
-        isDeferred = true;
-      }
-      let folderPath = parentRule?.path ?? effectiveKey;
-      let conf = topDecision.confidence;
-      let subfolderKey: string | undefined;
-
-      // Stage 2: Deep content sub-classification only when routed into a folder that defines subfolders
-      if (!isDeferred && parentRule?.subfolders && subCriteriaByParent[effectiveKey]) {
-        const subQName = `sub_${effectiveKey}`;
-        const subRes = await fetch(`${baseUrl}/v1/systemone`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            state,
-            questions: {
-              [subQName]: {
-                type: "act",
-                instructions:
-                  "Analyze the extracted document text, title, page count, and structure to select the single most accurate content subfolder.",
-                criteria: subCriteriaByParent[effectiveKey],
-                costs: {
-                  wrong: parentRule.subCostWrong ?? 1.8,
-                  defer: deferCost,
-                },
-              },
-            },
-          }),
-        });
-        if (subRes.ok) {
-          const subData = (await subRes.json()) as { answers: Record<string, ClassifierActAnswer> };
-          const subAns = subData.answers[subQName];
-          if (subAns) {
-            const subDecision = parseActDecision(subAns, parentRule.subfolders);
-            if (!subDecision.isDeferred) {
-              subfolderKey = subDecision.effectiveKey;
-              const chosenSub = parentRule.subfolders[subfolderKey];
-              const subPath = chosenSub?.path ?? subfolderKey;
-              folderPath = join(parentRule.path, subPath);
-              conf = Math.min(topDecision.confidence, subDecision.confidence);
-              if (chosenSub && chosenSub.enabled === false) {
-                isDeferred = true;
-              }
+      if (subRes.ok) {
+        const subData = (await subRes.json()) as { answers: Record<string, ClassifierActAnswer> };
+        const subAns = subData.answers[subQName];
+        if (subAns) {
+          const subDecision = parseActDecision(subAns, parentRule.subfolders);
+          if (!subDecision.isDeferred) {
+            subfolderKey = subDecision.effectiveKey;
+            const chosenSub = parentRule.subfolders[subfolderKey];
+            const subPath = chosenSub?.path ?? subfolderKey;
+            folderPath = join(parentRule.path, subPath);
+            conf = Math.min(topDecision.confidence, subDecision.confidence);
+            if (chosenSub && chosenSub.enabled === false) {
+              isDeferred = true;
+            }
+          } else {
+            const allSubsEnabled = Object.values(parentRule.subfolders).every((s) => s.enabled !== false);
+            if (allSubsEnabled) {
+              subfolderKey = "general";
+              folderPath = join(parentRule.path, "General");
             } else {
-              const allSubsEnabled = Object.values(parentRule.subfolders).every((s) => s.enabled !== false);
-              if (allSubsEnabled) {
-                subfolderKey = "general";
-                folderPath = join(parentRule.path, "General");
-              } else {
-                isDeferred = true;
-              }
+              isDeferred = true;
             }
           }
         }
       }
+    }
 
-      const elapsedMs = Math.round(performance.now() - t0);
-      const signals = summarizeSignals(x);
+    const elapsedMs = Math.round(performance.now() - t0);
+    const signals = summarizeSignals(x);
+    return { x, signals, isDeferred, effectiveKey, subfolderKey, folderPath, conf, elapsedMs };
+  }
 
-      let movedTo: string | undefined;
-      if (apply && !isDeferred) {
-        const destFolderAbs = join(targetDir, folderPath);
-        mkdirSync(destFolderAbs, { recursive: true });
-        movedTo = uniqueDestPath(destFolderAbs, x.filename);
-        renameSync(x.path, movedTo);
-        movesToRecord.push({
-          from: x.path,
-          to: movedTo,
-          folderKey: subfolderKey ? `${effectiveKey}/${subfolderKey}` : effectiveKey,
-          folderPath,
-          confidence: conf,
+  let prefetchedBatch = chunks.length > 0 ? extractXRayChunk(chunks[0]) : null;
+  let globalIndexOffset = 0;
+
+  for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+    const currentBatch = await prefetchedBatch!;
+    xrayMs += currentBatch.elapsedMs;
+    prefetchedBatch = chunkIdx + 1 < chunks.length ? extractXRayChunk(chunks[chunkIdx + 1]) : null;
+
+    const xrays = currentBatch.xrays;
+    const completedSlots: Array<ClassifiedEntry | undefined> = new Array(xrays.length);
+    let nextWorkerItem = 0;
+    let nextFlushSlot = 0;
+
+    function flushReadyInOrder() {
+      while (nextFlushSlot < xrays.length && completedSlots[nextFlushSlot] !== undefined) {
+        const item = completedSlots[nextFlushSlot]!;
+        const displayNumber = globalIndexOffset + nextFlushSlot + 1;
+        nextFlushSlot++;
+
+        let movedTo: string | undefined;
+        if (apply && !item.isDeferred) {
+          const destFolderAbs = join(targetDir, item.folderPath);
+          mkdirSync(destFolderAbs, { recursive: true });
+          movedTo = uniqueDestPath(destFolderAbs, item.x.filename);
+          renameSync(item.x.path, movedTo);
+          movesToRecord.push({
+            from: item.x.path,
+            to: movedTo,
+            folderKey: item.subfolderKey ? `${item.effectiveKey}/${item.subfolderKey}` : item.effectiveKey,
+            folderPath: item.folderPath,
+            confidence: item.conf,
+          });
+        }
+
+        results.push({
+          file: item.x.filename,
+          signals: item.signals,
+          deferred: item.isDeferred,
+          folderKey: item.effectiveKey,
+          subfolderKey: item.subfolderKey,
+          folderPath: item.folderPath,
+          confidence: item.conf,
+          elapsedMs: item.elapsedMs,
+          movedTo,
         });
-      }
 
-      results.push({
-        file: x.filename,
-        signals,
-        deferred: isDeferred,
-        folderKey: effectiveKey,
-        subfolderKey,
-        folderPath,
-        confidence: conf,
-        elapsedMs,
-        movedTo,
-      });
+        if (!jsonOut) {
+          const idxPrefix =
+            entries.length > 20 ? `${DIM}[${String(displayNumber).padStart(countWidth)}/${entries.length}]${RESET} ` : "  ";
+          const pct = `${(item.conf * 100).toFixed(1)}%`.padStart(6);
+          const fileCol = (item.x.filename.length > 32 ? item.x.filename.slice(0, 29) + "..." : item.x.filename).padEnd(32);
+          const sigCol = (item.signals.length > 34 ? item.signals.slice(0, 31) + "..." : item.signals).padEnd(34);
+          const verdictCol = item.isDeferred
+            ? `${YELLOW}⏸ DEFER${RESET} ${DIM}(leaned: ${item.folderPath})${RESET}`
+            : `${GREEN}✓ ${apply ? "MOVED" : "MOVE "} → ${BOLD}${item.folderPath}${RESET}`;
 
-      if (!jsonOut) {
-        const idxPrefix =
-          entries.length > 20 ? `${DIM}[${String(processed).padStart(countWidth)}/${entries.length}]${RESET} ` : "  ";
-        const pct = `${(conf * 100).toFixed(1)}%`.padStart(6);
-        const fileCol = (x.filename.length > 32 ? x.filename.slice(0, 29) + "..." : x.filename).padEnd(32);
-        const sigCol = (signals.length > 34 ? signals.slice(0, 31) + "..." : signals).padEnd(34);
-        const verdictCol = isDeferred
-          ? `${YELLOW}⏸ DEFER${RESET} ${DIM}(leaned: ${folderPath})${RESET}`
-          : `${GREEN}✓ ${apply ? "MOVED" : "MOVE "} → ${BOLD}${folderPath}${RESET}`;
-
-        console.log(`${idxPrefix}${fileCol}  ${DIM}${sigCol}${RESET}  ${pct}  ${DIM}${String(elapsedMs).padStart(4)}ms${RESET}  ${verdictCol}`);
+          console.log(`${idxPrefix}${fileCol}  ${DIM}${sigCol}${RESET}  ${pct}  ${DIM}${String(item.elapsedMs).padStart(4)}ms${RESET}  ${verdictCol}`);
+        }
       }
     }
+
+    const workerCount = Math.min(classifierConcurrency, xrays.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextWorkerItem < xrays.length) {
+          const slot = nextWorkerItem++;
+          completedSlots[slot] = await classifySingleXRay(xrays[slot]);
+          flushReadyInOrder();
+        }
+      })
+    );
+
+    globalIndexOffset += xrays.length;
   }
 
   if (apply && movesToRecord.length > 0) {
