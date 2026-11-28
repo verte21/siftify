@@ -9,9 +9,9 @@ import Vision
 
 enum FileXRayExtractor {
     private static let textExtensions: Set<String> = [
-        "txt", "md", "markdown", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf",
+        "txt", "md", "markdown", "json", "jsonl", "ini", "cfg", "conf",
         "csv", "tsv", "log", "srt", "xml", "html", "htm", "cli", "diff", "patch",
-        "py", "ts", "tsx", "js", "jsx", "swift", "rs", "go", "sh", "zsh", "sql", "gcode", "tex", "bib"
+        "tex", "bib"
     ]
 
     private static let imageExtensions: Set<String> = [
@@ -27,7 +27,7 @@ enum FileXRayExtractor {
     ]
 
     private static let videoExtensions: Set<String> = [
-        "mp4", "mov", "mkv"
+        "mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "m2ts", "3gp", "flv", "wmv"
     ]
 
     private static let directExtractorExtensions: Set<String> = {
@@ -35,13 +35,13 @@ enum FileXRayExtractor {
         all.formUnion(imageExtensions)
         all.formUnion(legacyTextutilExtensions)
         all.formUnion(videoExtensions)
-        all.formUnion(["pdf", "docx", "pptx", "xlsx", "epub", "bbl", "bfl", "zip", "3mf", "stl"])
+        all.formUnion(["pdf", "docx", "pptx", "xlsx", "epub", "eml", "zip"])
         return all
     }()
 
     private static let isScreenCaptureKey: CFString = "kMDItemIsScreenCapture" as CFString
 
-    private static let spotlightMetadataKeys: [CFString] = [
+    private static let spotlightMetadataAndTextKeys: [CFString] = [
         kMDItemWhereFroms,
         kMDItemTitle,
         kMDItemAuthors,
@@ -52,16 +52,21 @@ enum FileXRayExtractor {
         kMDItemPixelHeight,
         kMDItemAcquisitionMake,
         kMDItemAcquisitionModel,
-        isScreenCaptureKey
+        isScreenCaptureKey,
+        kMDItemTextContent
     ]
-
-    private static let spotlightMetadataAndTextKeys: [CFString] = spotlightMetadataKeys + [kMDItemTextContent]
 
     private static let markupStripRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "<[^>]+>",
         options: []
     )
 
+    private static let rfc2047WordRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "=\\?([^?]+)\\?([BbQq])\\?([^?]*)\\?=",
+        options: []
+    )
+
+    private static let visionConcurrencyGate = DispatchSemaphore(value: 2)
     private static let regexCacheLock = NSLock()
     private static var compiledRegexCache: [String: NSRegularExpression] = [:]
 
@@ -69,6 +74,10 @@ enum FileXRayExtractor {
         autoreleasepool {
             inspectImpl(path: path)
         }
+    }
+
+    static func readWhereFromsXattr(path: String) -> [String] {
+        readXattrStrings(path: path, name: "com.apple.metadata:kMDItemWhereFroms")
     }
 
     private static func cachedRegex(_ pattern: String) -> NSRegularExpression? {
@@ -137,7 +146,11 @@ enum FileXRayExtractor {
     }
 
     private static func stripMarkupTags(_ raw: String) -> String {
-        let withBreaks = raw
+        let noStyleOrScript = raw
+            .replacingOccurrences(of: "<style[^>]*>[\\s\\S]*?</style>", with: " ", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "<script[^>]*>[\\s\\S]*?</script>", with: " ", options: [.regularExpression, .caseInsensitive])
+
+        let withBreaks = noStyleOrScript
             .replacingOccurrences(of: "</p>", with: "\n")
             .replacingOccurrences(of: "</div>", with: "\n")
             .replacingOccurrences(of: "</li>", with: "\n")
@@ -187,19 +200,34 @@ enum FileXRayExtractor {
         return out
     }
 
-    private static func readXattrStrings(path: String, name: String) -> [String] {
+    private static func readXattrData(path: String, name: String) -> Data? {
         let size = getxattr(path, name, nil, 0, 0, 0)
-        guard size > 0 else { return [] }
+        guard size > 0, size <= 65_536 else { return nil }
         var buffer = Data(count: size)
         let read = buffer.withUnsafeMutableBytes { ptr in
             getxattr(path, name, ptr.baseAddress, size, 0, 0)
         }
-        guard read > 0 else { return [] }
-        if let plist = try? PropertyListSerialization.propertyList(from: buffer, options: [], format: nil) {
-            if let arr = plist as? [String] { return arr.filter { !$0.isEmpty } }
-            if let str = plist as? String, !str.isEmpty { return [str] }
+        return read > 0 ? buffer : nil
+    }
+
+    private static func readXattrStrings(path: String, name: String) -> [String] {
+        guard let buffer = readXattrData(path: path, name: name),
+              let plist = try? PropertyListSerialization.propertyList(from: buffer, options: [], format: nil) else {
+            return []
         }
+        if let arr = plist as? [String] { return arr.filter { !$0.isEmpty } }
+        if let str = plist as? String, !str.isEmpty { return [str] }
         return []
+    }
+
+    private static func readXattrBool(path: String, name: String) -> Bool? {
+        guard let buffer = readXattrData(path: path, name: name),
+              let plist = try? PropertyListSerialization.propertyList(from: buffer, options: [], format: nil) else {
+            return nil
+        }
+        if let flag = plist as? Bool { return flag }
+        if let num = plist as? NSNumber { return num.boolValue }
+        return nil
     }
 
     private struct ImageCaptureMetadata {
@@ -227,7 +255,7 @@ enum FileXRayExtractor {
         from imageSource: CGImageSource,
         spotlightMake: String?,
         spotlightModel: String?,
-        spotlightScreenCapture: Bool?
+        xattrScreenCapture: Bool?
     ) -> ImageCaptureMetadata {
         let properties = (CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]) ?? [:]
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
@@ -272,7 +300,7 @@ enum FileXRayExtractor {
 
         let exifUserComment = (exif?[kCGImagePropertyExifUserComment] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasScreenshotMarker = (spotlightScreenCapture == true) ||
+        let hasScreenshotMarker = (xattrScreenCapture == true) ||
             (exifUserComment?.caseInsensitiveCompare("Screenshot") == .orderedSame)
         let isScreenCapture: Bool? = hasScreenshotMarker ? true : nil
 
@@ -284,49 +312,120 @@ enum FileXRayExtractor {
         )
     }
 
-    private static func runVision(
+    private struct ImageVisualAnalysis {
+        let ocr: String?
+        let tags: [String]
+        let lineCount: Int
+        let textCoveragePercent: Int
+        let faceCount: Int
+        let hasBarcodeOrQR: Bool
+    }
+
+    private static func analyzeImageWithVision(
         on cgImage: CGImage,
         includeSceneClassification: Bool,
-        allowAccurateFallback: Bool
-    ) -> (ocr: String?, tags: [String]) {
+        allowAccurateDocumentFallback: Bool
+    ) -> ImageVisualAnalysis {
+        visionConcurrencyGate.wait()
+        defer { visionConcurrencyGate.signal() }
+
         let fastOcrReq = VNRecognizeTextRequest()
         fastOcrReq.recognitionLevel = .fast
         fastOcrReq.usesLanguageCorrection = false
 
+        let classifyReq = VNClassifyImageRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        var tags: [String] = []
 
         if includeSceneClassification {
-            let classifyReq = VNClassifyImageRequest()
             try? handler.perform([fastOcrReq, classifyReq])
-            tags = (classifyReq.results ?? [])
-                .filter { $0.confidence >= 0.25 }
-                .sorted { $0.confidence > $1.confidence }
-                .prefix(5)
-                .map(\.identifier)
         } else {
             try? handler.perform([fastOcrReq])
         }
 
-        var joined = (fastOcrReq.results ?? [])
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
+        var observations = fastOcrReq.results ?? []
+        var lines = observations
+            .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
 
-        if allowAccurateFallback && joined.count < 16 {
-            let accurateOcrReq = VNRecognizeTextRequest()
-            accurateOcrReq.recognitionLevel = .accurate
-            accurateOcrReq.usesLanguageCorrection = false
-            try? handler.perform([accurateOcrReq])
-            let fallbackJoined = (accurateOcrReq.results ?? [])
-                .compactMap { $0.topCandidates(1).first?.string }
-                .joined(separator: "\n")
-            if fallbackJoined.count > joined.count {
-                joined = fallbackJoined
+        let rawObservations = includeSceneClassification ? (classifyReq.results ?? []) : []
+        let topSceneObservations = rawObservations
+            .filter { $0.confidence >= 0.25 }
+            .sorted { $0.confidence > $1.confidence }
+            .prefix(5)
+
+        let tags = topSceneObservations.map {
+            "\($0.identifier) (\(Int(($0.confidence * 100.0).rounded()))%)"
+        }
+
+        let sceneIdentifiers = Set(topSceneObservations.map { $0.identifier.lowercased() })
+        let looksLikeDocumentOrText = sceneIdentifiers.contains("document") ||
+            sceneIdentifiers.contains("printed_page") ||
+            sceneIdentifiers.contains("diagram") ||
+            sceneIdentifiers.contains("text")
+
+        let fastCharCount = lines.reduce(0) { $0 + $1.count }
+        if allowAccurateDocumentFallback && (looksLikeDocumentOrText || !includeSceneClassification) && fastCharCount < 24 {
+            let accurateReq = VNRecognizeTextRequest()
+            accurateReq.recognitionLevel = .accurate
+            accurateReq.usesLanguageCorrection = true
+            try? handler.perform([accurateReq])
+            let accObservations = accurateReq.results ?? []
+            let accLines = accObservations
+                .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if accLines.reduce(0, { $0 + $1.count }) > fastCharCount {
+                observations = accObservations
+                lines = accLines
             }
         }
 
-        let ocrText = joined.isEmpty ? nil : truncateClean(joined, maxChars: 2200)
-        return (ocrText, tags)
+        let rawAreaSum = observations.reduce(0.0) { partial, obs in
+            partial + Double(obs.boundingBox.width * obs.boundingBox.height)
+        }
+        let coveragePct = lines.isEmpty ? 0 : min(100, max(1, Int((rawAreaSum * 100.0).rounded())))
+
+        let inferredFaceCount = (sceneIdentifiers.contains("portrait") || sceneIdentifiers.contains("people") || sceneIdentifiers.contains("adult") || sceneIdentifiers.contains("child")) ? 1 : 0
+        let inferredBarcode = sceneIdentifiers.contains("barcode") || sceneIdentifiers.contains("qrcode")
+        let ocrText = lines.isEmpty ? nil : truncateClean(lines.joined(separator: "\n"), maxChars: 2200)
+
+        return ImageVisualAnalysis(
+            ocr: ocrText,
+            tags: tags,
+            lineCount: lines.count,
+            textCoveragePercent: coveragePct,
+            faceCount: inferredFaceCount,
+            hasBarcodeOrQR: inferredBarcode
+        )
+    }
+
+    private static func classifyImageLayoutKind(
+        isScreenCapture: Bool?,
+        captureDevice: String?,
+        analysis: ImageVisualAnalysis
+    ) -> String {
+        if isScreenCapture == true {
+            return "screen_capture"
+        }
+        let hasDocumentTag = analysis.tags.contains { tag in
+            let lower = tag.lowercased()
+            return lower.hasPrefix("document ") ||
+                lower.hasPrefix("printed_page ") ||
+                lower.hasPrefix("receipt ") ||
+                lower.hasPrefix("invoice ")
+        }
+        if captureDevice != nil && analysis.lineCount <= 6 && analysis.textCoveragePercent < 18 && !hasDocumentTag {
+            return "camera_photo"
+        }
+        if analysis.lineCount == 0 {
+            return analysis.faceCount > 0 ? "portrait_or_people_photo" : "photo_or_graphic_no_text"
+        }
+        if analysis.lineCount <= 5 && analysis.textCoveragePercent <= 12 && !hasDocumentTag {
+            return "photo_or_graphic_with_minor_text"
+        }
+        if hasDocumentTag || (analysis.lineCount >= 8 && analysis.textCoveragePercent >= 18 && analysis.faceCount == 0) {
+            return "document_or_receipt_image"
+        }
+        return "image_with_moderate_text"
     }
 
     private struct PDFExtraction {
@@ -337,6 +436,7 @@ enum FileXRayExtractor {
         let title: String?
         let authors: [String]
         let subject: String?
+        let hasBarcodeOrQR: Bool
     }
 
     private static func extractPDF(url: URL) -> PDFExtraction? {
@@ -354,35 +454,258 @@ enum FileXRayExtractor {
         let subject = combinedSubj.isEmpty ? nil : truncateClean(combinedSubj, maxChars: 240)
 
         var collected = ""
-        for idx in 0..<min(pageCount, 5) {
+        for idx in 0..<min(pageCount, 4) {
             if let pageText = doc.page(at: idx)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty {
                 collected += pageText + "\n"
-                if collected.count >= 1500 { break }
+                if collected.count >= 1400 { break }
             }
         }
 
-        let cleaned = truncateClean(collected, maxChars: 2200)
+        let cleaned = truncateClean(collected, maxChars: 1800)
         if cleaned.count >= 32 {
-            return PDFExtraction(method: "pdfkit_text", text: cleaned, tags: [], pageCount: pageCount, title: title, authors: authors, subject: subject)
+            return PDFExtraction(
+                method: "pdfkit_text",
+                text: cleaned,
+                tags: [],
+                pageCount: pageCount,
+                title: title,
+                authors: authors,
+                subject: subject,
+                hasBarcodeOrQR: false
+            )
         }
 
         var ocrParts: [String] = []
+        var sawBarcode = false
         for idx in 0..<min(pageCount, 2) {
             if let page = doc.page(at: idx) {
-                let thumb = page.thumbnail(of: CGSize(width: 1400, height: 1400), for: .mediaBox)
+                let thumb = page.thumbnail(of: CGSize(width: 1150, height: 1150), for: .mediaBox)
                 if let cgImage = thumb.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    let vision = runVision(
+                    let vision = analyzeImageWithVision(
                         on: cgImage,
                         includeSceneClassification: false,
-                        allowAccurateFallback: false
+                        allowAccurateDocumentFallback: true
                     )
+                    if vision.hasBarcodeOrQR { sawBarcode = true }
                     if let ocr = vision.ocr, !ocr.isEmpty { ocrParts.append(ocr) }
-                    if ocrParts.joined(separator: "\n").count >= 120 { break }
+                    if ocrParts.joined(separator: "\n").count >= 200 { break }
                 }
             }
         }
-        let ocrCombined = ocrParts.isEmpty ? nil : truncateClean(ocrParts.joined(separator: "\n"), maxChars: 2200)
-        return PDFExtraction(method: ocrCombined != nil ? "pdf_vision_ocr" : nil, text: ocrCombined, tags: [], pageCount: pageCount, title: title, authors: authors, subject: subject)
+        let ocrCombined = ocrParts.isEmpty ? nil : truncateClean(ocrParts.joined(separator: "\n"), maxChars: 1800)
+        return PDFExtraction(
+            method: ocrCombined != nil ? "pdf_vision_ocr" : nil,
+            text: ocrCombined,
+            tags: [],
+            pageCount: pageCount,
+            title: title,
+            authors: authors,
+            subject: subject,
+            hasBarcodeOrQR: sawBarcode
+        )
+    }
+
+    private struct EmailMessageContent {
+        let subject: String?
+        let sender: String?
+        let bodyPreview: String?
+    }
+
+    private static func decodeStringData(_ data: Data, charset: String) -> String? {
+        let lower = charset.lowercased()
+        if lower.contains("utf-8") || lower.contains("utf8") {
+            return String(data: data, encoding: .utf8)
+        }
+        if lower.contains("8859-2") {
+            return String(data: data, encoding: .isoLatin2)
+        }
+        if lower.contains("1250") {
+            return String(data: data, encoding: .windowsCP1250)
+        }
+        if lower.contains("1252") {
+            return String(data: data, encoding: .windowsCP1252)
+        }
+        if lower.contains("8859-1") || lower.contains("latin1") {
+            return String(data: data, encoding: .isoLatin1)
+        }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func decodeQuotedPrintable(_ input: String, charset: String = "utf-8") -> String {
+        let softJoined = input
+            .replacingOccurrences(of: "=\r\n", with: "")
+            .replacingOccurrences(of: "=\n", with: "")
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(softJoined.utf8.count)
+        let utf8 = Array(softJoined.utf8)
+        var i = 0
+        while i < utf8.count {
+            if utf8[i] == 0x3D, i + 2 < utf8.count {
+                let hi = utf8[i + 1]
+                let lo = utf8[i + 2]
+                if let hVal = hexDigitValue(hi), let lVal = hexDigitValue(lo) {
+                    bytes.append((hVal << 4) | lVal)
+                    i += 3
+                    continue
+                }
+            }
+            bytes.append(utf8[i])
+            i += 1
+        }
+        return decodeStringData(Data(bytes), charset: charset) ?? softJoined
+    }
+
+    private static func hexDigitValue(_ ascii: UInt8) -> UInt8? {
+        switch ascii {
+        case 0x30...0x39: return ascii - 0x30
+        case 0x41...0x46: return ascii - 0x41 + 10
+        case 0x61...0x66: return ascii - 0x61 + 10
+        default: return nil
+        }
+    }
+
+    private static func decodeRfc2047Header(_ rawHeader: String) -> String {
+        guard let rx = rfc2047WordRegex, rawHeader.contains("=?") else {
+            return rawHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let ns = rawHeader as NSString
+        let matches = rx.matches(in: rawHeader, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return rawHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var result = ""
+        var cursor = 0
+        for match in matches {
+            let fullRange = match.range(at: 0)
+            if fullRange.location > cursor {
+                let between = ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
+                if !between.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    result += between
+                }
+            }
+            let charset = ns.substring(with: match.range(at: 1))
+            let mode = ns.substring(with: match.range(at: 2)).uppercased()
+            let payload = ns.substring(with: match.range(at: 3))
+            if mode == "B", let data = Data(base64Encoded: payload, options: [.ignoreUnknownCharacters]),
+               let decoded = decodeStringData(data, charset: charset) {
+                result += decoded
+            } else if mode == "Q" {
+                let underscoreExpanded = payload.replacingOccurrences(of: "_", with: " ")
+                result += decodeQuotedPrintable(underscoreExpanded, charset: charset)
+            } else {
+                result += ns.substring(with: fullRange)
+            }
+            cursor = fullRange.location + fullRange.length
+        }
+        if cursor < ns.length {
+            result += ns.substring(from: cursor)
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decodeMimePartBody(_ rawBody: String, transferEncoding: String, charset: String) -> String {
+        let lowerEnc = transferEncoding.lowercased()
+        if lowerEnc.contains("base64") {
+            if let data = Data(base64Encoded: rawBody, options: [.ignoreUnknownCharacters]),
+               let decoded = decodeStringData(data, charset: charset) {
+                return decoded
+            }
+        } else if lowerEnc.contains("quoted-printable") {
+            return decodeQuotedPrintable(rawBody, charset: charset)
+        }
+        return rawBody
+    }
+
+    private static func parseMimeHeadersAndBody(_ rawSection: String) -> (headers: [String: String], body: String) {
+        let normalized = rawSection.replacingOccurrences(of: "\r\n", with: "\n")
+        let parts = normalized.components(separatedBy: "\n\n")
+        let headerBlock = parts.first ?? ""
+        let bodyBlock = parts.dropFirst().joined(separator: "\n\n")
+
+        var unfoldedLines: [String] = []
+        for line in headerBlock.components(separatedBy: "\n") {
+            if (line.hasPrefix(" ") || line.hasPrefix("\t")), !unfoldedLines.isEmpty {
+                unfoldedLines[unfoldedLines.count - 1] += " " + line.trimmingCharacters(in: .whitespaces)
+            } else {
+                unfoldedLines.append(line)
+            }
+        }
+
+        var headers: [String: String] = [:]
+        for line in unfoldedLines {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if headers[key] == nil {
+                headers[key] = value
+            }
+        }
+        return (headers, bodyBlock)
+    }
+
+    private static func extractCharset(from contentType: String) -> String {
+        if let hit = regexCaptures(contentType, pattern: "charset=\"?([^\";\\s]+)\"?", maxMatches: 1).first {
+            return hit
+        }
+        return "utf-8"
+    }
+
+    private static func extractEmailMessage(url: URL) -> EmailMessageContent? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 131_072), !data.isEmpty else { return nil }
+        let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        guard !raw.isEmpty else { return nil }
+
+        let top = parseMimeHeadersAndBody(raw)
+        let subject = top.headers["subject"].map { decodeRfc2047Header($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let sender = top.headers["from"].map { decodeRfc2047Header($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let contentType = top.headers["content-type"] ?? "text/plain"
+        let transferEncoding = top.headers["content-transfer-encoding"] ?? ""
+
+        var extractedBody = ""
+        if let boundary = regexCaptures(contentType, pattern: "boundary=\"?([^\";]+)\"?", maxMatches: 1).first {
+            let chunks = top.body.components(separatedBy: "--" + boundary)
+            var plainCandidate: String?
+            var htmlCandidate: String?
+            for chunk in chunks.dropFirst() {
+                let trimmedChunk = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedChunk.isEmpty || trimmedChunk == "--" || trimmedChunk.hasPrefix("--") {
+                    continue
+                }
+                let sub = parseMimeHeadersAndBody(chunk)
+                let subType = (sub.headers["content-type"] ?? "text/plain").lowercased()
+                let subEnc = sub.headers["content-transfer-encoding"] ?? ""
+                let subCharset = extractCharset(from: subType)
+                if subType.contains("text/plain") && plainCandidate == nil {
+                    let decoded = decodeMimePartBody(sub.body, transferEncoding: subEnc, charset: subCharset)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !decoded.isEmpty { plainCandidate = decoded }
+                } else if subType.contains("text/html") && htmlCandidate == nil {
+                    let decoded = stripMarkupTags(decodeMimePartBody(sub.body, transferEncoding: subEnc, charset: subCharset))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !decoded.isEmpty { htmlCandidate = decoded }
+                }
+            }
+            extractedBody = plainCandidate ?? htmlCandidate ?? ""
+        } else {
+            let charset = extractCharset(from: contentType)
+            let decoded = decodeMimePartBody(top.body, transferEncoding: transferEncoding, charset: charset)
+            extractedBody = contentType.lowercased().contains("text/html") ? stripMarkupTags(decoded) : decoded
+        }
+
+        var summaryLines: [String] = []
+        if let subject { summaryLines.append("Subject: \(subject)") }
+        if let sender { summaryLines.append("From: \(sender)") }
+        let cleanBody = truncateClean(extractedBody, maxChars: 1400)
+        if !cleanBody.isEmpty { summaryLines.append(cleanBody) }
+        let combined = truncateClean(summaryLines.joined(separator: "\n"), maxChars: 1800)
+
+        return EmailMessageContent(
+            subject: subject,
+            sender: sender,
+            bodyPreview: combined.isEmpty ? nil : combined
+        )
     }
 
     private static func listZipEntriesFallback(path: String, maxEntries: Int = 200) -> [String] {
@@ -412,13 +735,13 @@ enum FileXRayExtractor {
               let raw = String(data: data, encoding: .utf8) else {
             return nil
         }
-        let cleaned = truncateClean(raw, maxChars: 2200)
+        let cleaned = truncateClean(raw, maxChars: 1800)
         return cleaned.isEmpty ? nil : cleaned
     }
 
     private static func extractDocx(path: String) -> (title: String?, authors: [String], subject: String?, text: String?) {
         if let archive = ZipArchiveReader(path: path),
-           let docXml = archive.extractCombinedText(entryNames: ["word/document.xml"], maxBytes: 131_072) {
+           let docXml = archive.extractCombinedText(entryNames: ["word/document.xml"], maxBytes: 98_304) {
             var title: String?
             var authors: [String] = []
             var subject: String?
@@ -427,7 +750,7 @@ enum FileXRayExtractor {
                 authors = regexCaptures(coreXml, pattern: "<dc:creator[^>]*>(.*?)</dc:creator>", maxMatches: 4)
                 subject = regexCaptures(coreXml, pattern: "<dc:subject[^>]*>(.*?)</dc:subject>", maxMatches: 1).first
             }
-            let cleaned = truncateClean(stripMarkupTags(docXml), maxChars: 2200)
+            let cleaned = truncateClean(stripMarkupTags(docXml), maxChars: 1800)
             return (title, authors, subject, cleaned.isEmpty ? nil : cleaned)
         }
         return (nil, [], nil, extractTextutilDocument(path: path))
@@ -440,8 +763,8 @@ enum FileXRayExtractor {
                 .filter { $0.hasPrefix("ppt/slides/slide") && $0.hasSuffix(".xml") }
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             guard !slides.isEmpty else { return (nil, nil) }
-            if let xml = archive.extractCombinedText(entryNames: Array(slides.prefix(5)), maxBytes: 131_072) {
-                let cleaned = truncateClean(stripMarkupTags(xml), maxChars: 2200)
+            if let xml = archive.extractCombinedText(entryNames: Array(slides.prefix(4)), maxBytes: 98_304) {
+                let cleaned = truncateClean(stripMarkupTags(xml), maxChars: 1800)
                 return (slides.count, cleaned.isEmpty ? nil : cleaned)
             }
         }
@@ -451,10 +774,10 @@ enum FileXRayExtractor {
             .filter { $0.hasPrefix("ppt/slides/slide") && $0.hasSuffix(".xml") }
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         guard !slides.isEmpty else { return (nil, nil) }
-        guard let xml = unzipEntryTextFallback(path: path, entries: Array(slides.prefix(5)), maxBytes: 131_072) else {
+        guard let xml = unzipEntryTextFallback(path: path, entries: Array(slides.prefix(4)), maxBytes: 98_304) else {
             return (slides.count, nil)
         }
-        let cleaned = truncateClean(stripMarkupTags(xml), maxChars: 2200)
+        let cleaned = truncateClean(stripMarkupTags(xml), maxChars: 1800)
         return (slides.count, cleaned.isEmpty ? nil : cleaned)
     }
 
@@ -490,7 +813,7 @@ enum FileXRayExtractor {
                 parts.append("Headers & Values: " + cells.joined(separator: " | "))
             }
         }
-        let combined = truncateClean(parts.joined(separator: "\n"), maxChars: 2200)
+        let combined = truncateClean(parts.joined(separator: "\n"), maxChars: 1800)
         return (sheetCount, combined.isEmpty ? nil : combined)
     }
 
@@ -509,7 +832,7 @@ enum FileXRayExtractor {
                     !lower.contains("nav") && !lower.contains("toc")
             }
             if !chapterEntries.isEmpty {
-                chapHtml = archive.extractCombinedText(entryNames: Array(chapterEntries.prefix(2)), maxBytes: 98_304)
+                chapHtml = archive.extractCombinedText(entryNames: Array(chapterEntries.prefix(2)), maxBytes: 65_536)
             }
         } else {
             let entries = listZipEntriesFallback(path: path, maxEntries: 300)
@@ -522,7 +845,7 @@ enum FileXRayExtractor {
                     !lower.contains("nav") && !lower.contains("toc")
             }
             if !chapterEntries.isEmpty {
-                chapHtml = unzipEntryTextFallback(path: path, entries: Array(chapterEntries.prefix(2)), maxBytes: 98_304)
+                chapHtml = unzipEntryTextFallback(path: path, entries: Array(chapterEntries.prefix(2)), maxBytes: 65_536)
             }
         }
 
@@ -544,11 +867,11 @@ enum FileXRayExtractor {
             let body = stripMarkupTags(chapHtml)
             if !body.isEmpty { chunks.append(body) }
         }
-        let preview = chunks.isEmpty ? nil : truncateClean(chunks.joined(separator: "\n"), maxChars: 2200)
+        let preview = chunks.isEmpty ? nil : truncateClean(chunks.joined(separator: "\n"), maxChars: 1800)
         return (title, authors, subject, preview)
     }
 
-    private static func extractIWorkPreview(path: String) -> (ocr: String?, tags: [String]) {
+    private static func extractIWorkPreview(path: String) -> ImageVisualAnalysis? {
         var imgData: Data?
         if let archive = ZipArchiveReader(path: path),
            let previewEntry = archive.entries.map(\.name).first(where: {
@@ -570,18 +893,22 @@ enum FileXRayExtractor {
 
         guard let imgData, !imgData.isEmpty,
               let src = CGImageSourceCreateWithData(imgData as CFData, nil) else {
-            return (nil, [])
+            return nil
         }
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1600
+            kCGImageSourceThumbnailMaxPixelSize: 1024
         ]
         guard let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOptions as CFDictionary)
             ?? CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-            return (nil, [])
+            return nil
         }
-        return runVision(on: cgImg, includeSceneClassification: true, allowAccurateFallback: false)
+        return analyzeImageWithVision(
+            on: cgImg,
+            includeSceneClassification: true,
+            allowAccurateDocumentFallback: true
+        )
     }
 
     private static func listZipManifest(path: String, maxEntries: Int = 25) -> [String] {
@@ -594,10 +921,10 @@ enum FileXRayExtractor {
     private static func extractTextFile(url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 65_536), !data.isEmpty else { return nil }
+        guard let data = try? handle.read(upToCount: 49_152), !data.isEmpty else { return nil }
         let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
         if raw.isEmpty { return nil }
-        if raw.count <= 2200 { return truncateClean(raw, maxChars: 2200) }
+        if raw.count <= 1800 { return truncateClean(raw, maxChars: 1800) }
 
         let importantMarkers = ["Betaflight", "board_name", "manufacturer_id", "craft_name", "feature ", "serial "]
         let extraHits = raw
@@ -606,28 +933,7 @@ enum FileXRayExtractor {
             .prefix(10)
             .joined(separator: "\n")
         let combined = extraHits.isEmpty ? raw : (extraHits + "\n" + raw)
-        return truncateClean(combined, maxChars: 2200)
-    }
-
-    private static func extractBlackboxHeaders(url: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 8192), !data.isEmpty else { return nil }
-        let ascii = String(decoding: data, as: UTF8.self)
-        let headerLines = ascii.components(separatedBy: .newlines).filter { $0.hasPrefix("H ") }.prefix(15)
-        return headerLines.isEmpty ? nil : truncateClean(headerLines.joined(separator: "\n"))
-    }
-
-    private static func extractStlHeader(url: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 256), !data.isEmpty else { return nil }
-        let head = String(decoding: data, as: UTF8.self)
-            .replacingOccurrences(of: "\0", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let printable = head.unicodeScalars.filter { $0.value >= 32 && $0.value < 127 }
-        let str = String(String.UnicodeScalarView(printable)).trimmingCharacters(in: .whitespaces)
-        return str.count >= 4 ? truncateClean(str, maxChars: 200) : nil
+        return truncateClean(combined, maxChars: 1800)
     }
 
     private static func inspectImpl(path: String) -> FileXRayData {
@@ -638,7 +944,37 @@ enum FileXRayExtractor {
         let sizeBytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let uti = ext.isEmpty ? nil : UTType(filenameExtension: ext)?.identifier
 
-        var whereFroms: [String] = []
+        var whereFroms = readXattrStrings(path: path, name: "com.apple.metadata:kMDItemWhereFroms")
+        let xattrScreenCapture = readXattrBool(path: path, name: "com.apple.metadata:kMDItemIsScreenCapture")
+
+        if DeterministicContainerCatalog.match(path: path, filename: filename, ext: ext) != nil {
+            return FileXRayData(
+                path: path,
+                filename: filename,
+                ext: ext,
+                sizeBytes: sizeBytes,
+                uti: uti,
+                downloadedFrom: whereFroms,
+                spotlightTitle: nil,
+                authors: [],
+                subject: nil,
+                pageCount: nil,
+                durationSeconds: nil,
+                dimensions: nil,
+                captureDevice: nil,
+                isScreenCapture: nil,
+                ocrLineCount: nil,
+                textCoveragePercent: nil,
+                faceCount: nil,
+                hasBarcodeOrQR: nil,
+                imageLayoutKind: nil,
+                visionTags: [],
+                archiveEntries: [],
+                extractionMethod: "stage0_container",
+                textPreview: nil
+            )
+        }
+
         var spotlightTitle: String?
         var authors: [String] = []
         var subject: String?
@@ -649,14 +985,13 @@ enum FileXRayExtractor {
         var heightPx: Int?
         var acquisitionMake: String?
         var acquisitionModel: String?
-        var spotlightScreenCapture: Bool?
+        var spotlightScreenCapture: Bool? = xattrScreenCapture
 
-        let needsSpotlightText = iworkExtensions.contains(ext) || !directExtractorExtensions.contains(ext)
-        let requestedKeys = needsSpotlightText ? spotlightMetadataAndTextKeys : spotlightMetadataKeys
-
-        if let mdItem = MDItemCreateWithURL(kCFAllocatorDefault, url as CFURL),
-           let mdDict = MDItemCopyAttributes(mdItem, requestedKeys as CFArray) as? [String: Any] {
-            if let urls = mdDict[kMDItemWhereFroms as String] as? [String] {
+        let needsSpotlightLookup = iworkExtensions.contains(ext) || !directExtractorExtensions.contains(ext)
+        if needsSpotlightLookup,
+           let mdItem = MDItemCreateWithURL(kCFAllocatorDefault, url as CFURL),
+           let mdDict = MDItemCopyAttributes(mdItem, spotlightMetadataAndTextKeys as CFArray) as? [String: Any] {
+            if whereFroms.isEmpty, let urls = mdDict[kMDItemWhereFroms as String] as? [String] {
                 whereFroms = urls.filter { !$0.isEmpty }
             }
             spotlightTitle = mdDict[kMDItemTitle as String] as? String
@@ -665,22 +1000,24 @@ enum FileXRayExtractor {
             }
             subject = mdDict[kMDItemSubject as String] as? String
             pageCount = mdDict[kMDItemNumberOfPages as String] as? Int
-            if needsSpotlightText {
-                spotlightText = mdDict[kMDItemTextContent as String] as? String
-            }
+            spotlightText = mdDict[kMDItemTextContent as String] as? String
             durationSeconds = mdDict[kMDItemDurationSeconds as String] as? Double
             widthPx = mdDict[kMDItemPixelWidth as String] as? Int
             heightPx = mdDict[kMDItemPixelHeight as String] as? Int
             acquisitionMake = mdDict[kMDItemAcquisitionMake as String] as? String
             acquisitionModel = mdDict[kMDItemAcquisitionModel as String] as? String
-            spotlightScreenCapture = (mdDict[isScreenCaptureKey as String] as? NSNumber)?.boolValue
-        }
-        if whereFroms.isEmpty {
-            whereFroms = readXattrStrings(path: path, name: "com.apple.metadata:kMDItemWhereFroms")
+            if spotlightScreenCapture == nil {
+                spotlightScreenCapture = (mdDict[isScreenCaptureKey as String] as? NSNumber)?.boolValue
+            }
         }
 
         var captureDevice: String? = formatCameraName(make: acquisitionMake, model: acquisitionModel)
         var isScreenCapture: Bool? = (spotlightScreenCapture == true) ? true : nil
+        var ocrLineCount: Int?
+        var textCoveragePercent: Int?
+        var faceCount: Int?
+        var hasBarcodeOrQR: Bool?
+        var imageLayoutKind: String?
         var visionTags: [String] = []
         var archiveEntries: [String] = []
         var method: String?
@@ -692,6 +1029,7 @@ enum FileXRayExtractor {
                 textPreview = pdf.text
                 visionTags = pdf.tags
                 pageCount = pdf.pageCount
+                if pdf.hasBarcodeOrQR { hasBarcodeOrQR = true }
                 if spotlightTitle == nil { spotlightTitle = pdf.title }
                 if authors.isEmpty { authors = pdf.authors }
                 if subject == nil { subject = pdf.subject }
@@ -703,32 +1041,50 @@ enum FileXRayExtractor {
                     from: src,
                     spotlightMake: acquisitionMake,
                     spotlightModel: acquisitionModel,
-                    spotlightScreenCapture: spotlightScreenCapture
+                    xattrScreenCapture: spotlightScreenCapture
                 )
                 captureDevice = captureMeta.captureDevice
                 isScreenCapture = captureMeta.isScreenCapture
                 if widthPx == nil { widthPx = captureMeta.widthPx }
                 if heightPx == nil { heightPx = captureMeta.heightPx }
 
+                let isHardwareCameraPhoto = (captureDevice != nil && isScreenCapture != true)
+                let maxThumbSide = isHardwareCameraPhoto ? 768 : 1024
                 let thumbOptions: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 1600,
+                    kCGImageSourceThumbnailMaxPixelSize: maxThumbSide,
                     kCGImageSourceShouldCacheImmediately: true
                 ]
                 if let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOptions as CFDictionary)
                     ?? CGImageSourceCreateImageAtIndex(src, 0, nil) {
                     if widthPx == nil { widthPx = cgImg.width }
                     if heightPx == nil { heightPx = cgImg.height }
-                    let res = runVision(
+                    let analysis = analyzeImageWithVision(
                         on: cgImg,
-                        includeSceneClassification: true,
-                        allowAccurateFallback: captureDevice == nil
+                        includeSceneClassification: !isHardwareCameraPhoto,
+                        allowAccurateDocumentFallback: !isHardwareCameraPhoto
                     )
-                    method = res.ocr != nil ? "apple_vision_ocr" : (res.tags.isEmpty ? nil : "apple_vision_scene")
-                    textPreview = res.ocr
-                    visionTags = res.tags
+                    method = analysis.ocr != nil ? "apple_vision_ocr" : (analysis.tags.isEmpty ? nil : "apple_vision_scene")
+                    textPreview = analysis.ocr
+                    visionTags = analysis.tags
+                    ocrLineCount = analysis.lineCount > 0 ? analysis.lineCount : nil
+                    textCoveragePercent = analysis.textCoveragePercent > 0 ? analysis.textCoveragePercent : nil
+                    faceCount = analysis.faceCount > 0 ? analysis.faceCount : nil
+                    hasBarcodeOrQR = analysis.hasBarcodeOrQR ? true : nil
+                    imageLayoutKind = classifyImageLayoutKind(
+                        isScreenCapture: isScreenCapture,
+                        captureDevice: captureDevice,
+                        analysis: analysis
+                    )
                 }
+            }
+        } else if ext == "eml" {
+            if let email = extractEmailMessage(url: url) {
+                method = "email_message"
+                if spotlightTitle == nil { spotlightTitle = email.subject }
+                if authors.isEmpty, let sender = email.sender { authors = [sender] }
+                textPreview = email.bodyPreview
             }
         } else if ext == "docx" {
             let docx = extractDocx(path: path)
@@ -760,9 +1116,8 @@ enum FileXRayExtractor {
         } else if iworkExtensions.contains(ext) {
             if let spText = spotlightText, !spText.isEmpty {
                 method = "spotlight_text"
-                textPreview = truncateClean(spText, maxChars: 2200)
-            } else {
-                let preview = extractIWorkPreview(path: path)
+                textPreview = truncateClean(spText, maxChars: 1800)
+            } else if let preview = extractIWorkPreview(path: path) {
                 method = preview.ocr != nil ? "iwork_vision_ocr" : nil
                 textPreview = preview.ocr
                 visionTags = preview.tags
@@ -771,20 +1126,14 @@ enum FileXRayExtractor {
             method = "text_head"
             if ext == "html" || ext == "htm" {
                 if let raw = extractTextFile(url: url) {
-                    textPreview = truncateClean(stripMarkupTags(raw), maxChars: 2200)
+                    textPreview = truncateClean(stripMarkupTags(raw), maxChars: 1800)
                 }
             } else {
                 textPreview = extractTextFile(url: url)
             }
-        } else if ext == "bbl" || ext == "bfl" {
-            method = "blackbox_header"
-            textPreview = extractBlackboxHeaders(url: url)
-        } else if ext == "zip" || ext == "3mf" {
+        } else if ext == "zip" {
             method = "zip_manifest"
             archiveEntries = listZipManifest(path: path, maxEntries: 25)
-        } else if ext == "stl" {
-            method = "stl_header"
-            textPreview = extractStlHeader(url: url)
         } else if videoExtensions.contains(ext) {
             let base = url.deletingPathExtension().path
             for srtCandidate in [base + ".srt", base + ".SRT"] {
@@ -796,7 +1145,7 @@ enum FileXRayExtractor {
             }
         } else if let spText = spotlightText, !spText.isEmpty {
             method = "spotlight_text"
-            textPreview = truncateClean(spText, maxChars: 2200)
+            textPreview = truncateClean(spText, maxChars: 1800)
         }
 
         let dimensions = (widthPx != nil && heightPx != nil) ? "\(widthPx!)x\(heightPx!)" : nil
@@ -816,6 +1165,11 @@ enum FileXRayExtractor {
             dimensions: dimensions,
             captureDevice: captureDevice,
             isScreenCapture: isScreenCapture,
+            ocrLineCount: ocrLineCount,
+            textCoveragePercent: textCoveragePercent,
+            faceCount: faceCount,
+            hasBarcodeOrQR: hasBarcodeOrQR,
+            imageLayoutKind: imageLayoutKind,
             visionTags: visionTags,
             archiveEntries: archiveEntries,
             extractionMethod: method,

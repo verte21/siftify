@@ -297,14 +297,9 @@ struct FlowModelSetupStageView: View {
     var body: some View {
         VStack(spacing: 24) {
             ZStack {
-                PhaseAnimator([false, true]) { pulse in
-                    Circle()
-                        .fill(Color(red: 0.24, green: 0.68, blue: 0.98).opacity(pulse ? 0.22 : 0.10))
-                        .frame(width: 104, height: 104)
-                        .scaleEffect(pulse ? 1.0 : 0.846)
-                } animation: { _ in
-                    .easeInOut(duration: 2.2)
-                }
+                Circle()
+                    .fill(Color(red: 0.24, green: 0.68, blue: 0.98).opacity(0.16))
+                    .frame(width: 98, height: 98)
 
                 Circle()
                     .fill(
@@ -529,24 +524,19 @@ struct FlowHomeStageView: View {
             // Step 1: Centerpiece Source Folder Drop Portal
             VStack(spacing: 14) {
                 ZStack {
-                    PhaseAnimator([false, true]) { breathe in
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(breathe ? 0.28 : 0.10),
-                                        Color(red: 0.22, green: 0.82, blue: 0.96).opacity(breathe ? 0.36 : 0.12)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1.2
-                            )
-                            .frame(width: 98, height: 98)
-                            .scaleEffect(breathe ? 1.0 : 0.857)
-                    } animation: { _ in
-                        .easeInOut(duration: 2.6)
-                    }
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.22),
+                                    Color(red: 0.22, green: 0.82, blue: 0.96).opacity(0.28)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.2
+                        )
+                        .frame(width: 92, height: 92)
 
                     Circle()
                         .fill(Color.white.opacity(0.08))
@@ -646,43 +636,86 @@ struct FlowHomeStageView: View {
 
             // Carefulness Selector Bar + Primary Action CTA
             VStack(spacing: 12) {
-                VStack(spacing: 5) {
-                    HStack(spacing: 6) {
-                        ForEach(CarefulnessPreset.allCases) { preset in
-                            let selected = store.carefulness == preset
-                            Button {
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-                                    store.carefulness = preset
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: preset.icon)
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text(preset.title)
-                                        .font(.system(size: 12, weight: selected ? .bold : .medium, design: .rounded))
-                                }
-                                .foregroundStyle(selected ? .white : .white.opacity(0.62))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background {
-                                    if selected {
-                                        Capsule(style: .continuous)
-                                            .fill(Color.white.opacity(0.16))
-                                            .overlay(
-                                                Capsule(style: .continuous)
-                                                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
-                                            )
-                                            .matchedGeometryEffect(id: "carefulness_pill", in: namespace)
+                VStack(spacing: 6) {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 6) {
+                            ForEach(CarefulnessPreset.allCases) { preset in
+                                let selected = store.carefulness == preset
+                                Button {
+                                    withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                                        store.carefulness = preset
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: preset.icon)
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text(preset.title)
+                                            .font(.system(size: 12, weight: selected ? .bold : .medium, design: .rounded))
+                                    }
+                                    .foregroundStyle(selected ? .white : .white.opacity(0.62))
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 6)
+                                    .background {
+                                        if selected {
+                                            Capsule(style: .continuous)
+                                                .fill(Color.white.opacity(0.16))
+                                                .overlay(
+                                                    Capsule(style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                                                )
+                                                .matchedGeometryEffect(id: "carefulness_pill", in: namespace)
+                                        }
                                     }
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                    .padding(3.5)
-                    .glassSurface(cornerRadius: 999, borderOpacity: 0.20)
+                        .padding(3.5)
+                        .glassSurface(cornerRadius: 999, borderOpacity: 0.20)
 
-                    Text(store.carefulness.subtitle)
+                        HStack(spacing: 4) {
+                            ForEach(ScanPerformanceMode.allCases) { mode in
+                                let selected = store.performanceMode == mode
+                                Button {
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                                        store.performanceMode = mode
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: mode.icon)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(
+                                                selected
+                                                    ? (mode == .quiet ? Color(red: 0.26, green: 0.90, blue: 0.64) : (mode == .fast ? Color(red: 0.98, green: 0.72, blue: 0.28) : Color(red: 0.36, green: 0.84, blue: 0.98)))
+                                                    : .white.opacity(0.55)
+                                            )
+                                        Text(mode.title)
+                                            .font(.system(size: 11.5, weight: selected ? .bold : .medium, design: .rounded))
+                                    }
+                                    .foregroundStyle(selected ? .white : .white.opacity(0.60))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background {
+                                        if selected {
+                                            Capsule(style: .continuous)
+                                                .fill(Color.white.opacity(0.15))
+                                                .overlay(
+                                                    Capsule(style: .continuous)
+                                                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                                                )
+                                                .matchedGeometryEffect(id: "performance_mode_pill", in: namespace)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .help(mode.subtitle)
+                            }
+                        }
+                        .padding(3.5)
+                        .glassSurface(cornerRadius: 999, borderOpacity: 0.20)
+                    }
+
+                    Text("\(store.carefulness.subtitle) · \(store.performanceMode.subtitle)")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.52))
                 }
@@ -1150,24 +1183,10 @@ struct FlowScanningStageView: View {
 
                 Spacer()
 
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    let angle = (timeline.date.timeIntervalSinceReferenceDate * 260.0).truncatingRemainder(dividingBy: 360.0)
-                    Circle()
-                        .trim(from: 0.12, to: 0.78)
-                        .stroke(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.28, green: 0.84, blue: 0.98),
-                                    Color(red: 0.20, green: 0.90, blue: 0.68)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            style: StrokeStyle(lineWidth: 2.4, lineCap: .round)
-                        )
-                        .frame(width: 18, height: 18)
-                        .rotationEffect(.degrees(angle))
-                }
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Color(red: 0.30, green: 0.86, blue: 0.96))
+                    .frame(width: 18, height: 18)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
@@ -1200,7 +1219,6 @@ struct FlowScanningStageView: View {
                                 Image(systemName: group.icon)
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(color)
-                                    .symbolEffect(.bounce, value: group.totalCount)
 
                                 Text(group.title)
                                     .font(.system(size: 12, weight: .semibold, design: .rounded))

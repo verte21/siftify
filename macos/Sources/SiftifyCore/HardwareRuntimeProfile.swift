@@ -2,13 +2,91 @@ import Darwin
 import Foundation
 import Metal
 
+enum ScanPerformanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case quiet
+    case balanced
+    case fast
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .quiet: return "Cool & Quiet"
+        case .balanced: return "Balanced"
+        case .fast: return "Fast"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .quiet: return "Longer scan, minimal GPU heat and quiet fans"
+        case .balanced: return "Steady speed with light thermal pacing"
+        case .fast: return "Full Apple Silicon Metal speed, warmest"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .quiet: return "leaf.fill"
+        case .balanced: return "gauge.with.dots.needle.50percent"
+        case .fast: return "bolt.fill"
+        }
+    }
+
+    var batchSize: Int {
+        switch self {
+        case .quiet: return 256
+        case .balanced: return 512
+        case .fast: return 1024
+        }
+    }
+
+    var microBatchSize: Int {
+        switch self {
+        case .quiet: return 128
+        case .balanced: return 256
+        case .fast: return 512
+        }
+    }
+
+    var interInferenceCooldownNanoseconds: UInt64 {
+        let info = ProcessInfo.processInfo
+        if info.isLowPowerModeEnabled {
+            return self == .fast ? 45_000_000 : 160_000_000
+        }
+        switch (self, info.thermalState) {
+        case (.quiet, .nominal):
+            return 110_000_000
+        case (.quiet, .fair):
+            return 160_000_000
+        case (.quiet, _):
+            return 220_000_000
+        case (.balanced, .nominal):
+            return 28_000_000
+        case (.balanced, .fair):
+            return 60_000_000
+        case (.balanced, _):
+            return 110_000_000
+        case (.fast, .nominal):
+            return 0
+        case (.fast, .fair):
+            return 15_000_000
+        case (.fast, _):
+            return 50_000_000
+        }
+    }
+}
+
 struct HardwareRuntimeProfile: Equatable, Sendable {
+    let performanceMode: ScanPerformanceMode
     let performanceCoreCount: Int
     let totalCoreCount: Int
     let physicalMemoryBytes: UInt64
     let metalWorkingSetBytes: UInt64
     let inferenceSlotCount: Int
     let contextTokensPerSlot: Int
+    let batchSize: Int
+    let microBatchSize: Int
     let extractionWorkerCount: Int
     let engineCpuThreadCount: Int
 
@@ -17,11 +95,17 @@ struct HardwareRuntimeProfile: Equatable, Sendable {
     }
 
     var activeExtractionConcurrency: Int {
-        Self.isPowerOrThermallyConstrained ? min(2, extractionWorkerCount) : extractionWorkerCount
+        if performanceMode == .quiet || Self.isPowerOrThermallyConstrained {
+            return 1
+        }
+        return extractionWorkerCount
     }
 
     var activeInferenceConcurrency: Int {
-        Self.isPowerOrThermallyConstrained ? 1 : inferenceSlotCount
+        if performanceMode == .quiet || Self.isPowerOrThermallyConstrained {
+            return 1
+        }
+        return inferenceSlotCount
     }
 
     static var isPowerOrThermallyConstrained: Bool {
@@ -37,7 +121,10 @@ struct HardwareRuntimeProfile: Equatable, Sendable {
         }
     }
 
-    static func resolve(modelSizeBytes: Int64 = 1_700_000_000) -> HardwareRuntimeProfile {
+    static func resolve(
+        modelSizeBytes: Int64 = 1_700_000_000,
+        performanceMode: ScanPerformanceMode = .balanced
+    ) -> HardwareRuntimeProfile {
         let totalCores = max(2, readSysctlInt("hw.physicalcpu") ?? ProcessInfo.processInfo.activeProcessorCount)
         let detectedPerfCores = readSysctlInt("hw.perflevel0.physicalcpu") ?? 0
         let performanceCores = detectedPerfCores > 0 ? detectedPerfCores : max(2, totalCores / 2)
@@ -46,47 +133,40 @@ struct HardwareRuntimeProfile: Equatable, Sendable {
         let fallbackWorkingSet = (physicalMem * 2) / 3
         let rawMetalBudget = MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? fallbackWorkingSet
         let metalBudget = rawMetalBudget > 0 ? rawMetalBudget : fallbackWorkingSet
-
-        let clampedModelBytes = UInt64(max(50_000_000, modelSizeBytes))
-        let headroomBytes = metalBudget > clampedModelBytes ? (metalBudget - clampedModelBytes) : 0
-        let headroomGiB = Double(headroomBytes) / 1_073_741_824.0
         let ramGiB = Double(physicalMem) / 1_073_741_824.0
 
-        let computedSlots: Int
-        if isPowerOrThermallyConstrained || headroomGiB < 2.5 || ramGiB < 11.0 {
-            computedSlots = 1
-        } else if ramGiB <= 56.0 || performanceCores < 12 {
-            computedSlots = 2
-        } else {
-            computedSlots = 3
+        let defaultSlots: Int
+        let defaultWorkers: Int
+        switch performanceMode {
+        case .quiet:
+            defaultSlots = 1
+            defaultWorkers = 1
+        case .balanced:
+            defaultSlots = 1
+            defaultWorkers = 2
+        case .fast:
+            defaultSlots = (ramGiB >= 20.0 && !isPowerOrThermallyConstrained) ? 2 : 1
+            defaultWorkers = ramGiB >= 16.0 ? 3 : 2
         }
 
         let envSlots = ProcessInfo.processInfo.environment["SIFTIFY_PARALLEL_SLOTS"].flatMap(Int.init)
-        let resolvedSlots = min(6, max(1, envSlots ?? computedSlots))
-
-        let computedWorkers: Int
-        if isPowerOrThermallyConstrained || ramGiB < 7.5 {
-            computedWorkers = 2
-        } else if ramGiB <= 12.5 {
-            computedWorkers = 3
-        } else {
-            computedWorkers = min(10, max(4, performanceCores - 2))
-        }
+        let resolvedSlots = min(4, max(1, envSlots ?? defaultSlots))
 
         let envWorkers = ProcessInfo.processInfo.environment["SIFTIFY_XRAY_WORKERS"].flatMap(Int.init)
-        let resolvedWorkers = min(12, max(1, envWorkers ?? computedWorkers))
-
-        let engineThreads = min(4, max(2, performanceCores / 2))
+        let resolvedWorkers = min(6, max(1, envWorkers ?? defaultWorkers))
 
         return HardwareRuntimeProfile(
+            performanceMode: performanceMode,
             performanceCoreCount: performanceCores,
             totalCoreCount: totalCores,
             physicalMemoryBytes: physicalMem,
             metalWorkingSetBytes: metalBudget,
             inferenceSlotCount: resolvedSlots,
-            contextTokensPerSlot: 4096,
+            contextTokensPerSlot: 2048,
+            batchSize: performanceMode.batchSize,
+            microBatchSize: performanceMode.microBatchSize,
             extractionWorkerCount: resolvedWorkers,
-            engineCpuThreadCount: engineThreads
+            engineCpuThreadCount: 2
         )
     }
 

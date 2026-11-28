@@ -1,7 +1,7 @@
 import Foundation
 
 struct ScanPipelineUpdate: Sendable {
-    let orderedItems: [ScanItem]
+    let orderedItems: [ScanItem]?
     let completedCount: Int
     let activeFilename: String
     let activePath: String
@@ -15,28 +15,28 @@ private struct ExtractedFileCandidate: Sendable {
 }
 
 private actor BoundedExtractionQueue {
-    private let urls: [URL]
+    private let indexedURLs: [(index: Int, url: URL)]
     private let maxBufferedCount: Int
-    private var nextURLIndex: Int = 0
+    private var nextCursor: Int = 0
     private var remainingProducers: Int
     private var readyItems: [ExtractedFileCandidate] = []
     private var producerWaiters: [CheckedContinuation<Void, Never>] = []
     private var consumerWaiters: [CheckedContinuation<ExtractedFileCandidate?, Never>] = []
     private var aborted: Bool = false
 
-    init(urls: [URL], producerCount: Int, maxBufferedCount: Int) {
-        self.urls = urls
+    init(indexedURLs: [(index: Int, url: URL)], producerCount: Int, maxBufferedCount: Int) {
+        self.indexedURLs = indexedURLs
         self.remainingProducers = producerCount
         self.maxBufferedCount = max(2, maxBufferedCount)
     }
 
     func claimNextURL() -> (index: Int, url: URL)? {
-        guard !aborted, nextURLIndex < urls.count else {
+        guard !aborted, nextCursor < indexedURLs.count else {
             return nil
         }
-        let idx = nextURLIndex
-        nextURLIndex += 1
-        return (idx, urls[idx])
+        let pair = indexedURLs[nextCursor]
+        nextCursor += 1
+        return pair
     }
 
     func enqueue(_ candidate: ExtractedFileCandidate) async {
@@ -124,34 +124,44 @@ private actor ScanProgressAccumulator {
     private var activeFilename: String = ""
     private var activePath: String = ""
     private var activeClue: String = ""
-    private var hasDirtyProgress: Bool = false
+    private var hasDirtyActiveLabel: Bool = false
+    private var hasDirtyCompletedItems: Bool = false
     private var inferenceFinished: Bool = false
+
+    func preloadInstantItems(_ entries: [(index: Int, item: ScanItem)]) {
+        guard !entries.isEmpty else { return }
+        completedByIndex = entries.sorted { $0.index < $1.index }
+        hasDirtyCompletedItems = true
+    }
 
     func recordActiveInspecting(url: URL, clue: String) {
         activeFilename = url.lastPathComponent
         activePath = url.path
         activeClue = clue
-        hasDirtyProgress = true
+        hasDirtyActiveLabel = true
     }
 
     func recordCompleted(index: Int, item: ScanItem) {
         let insertAt = completedByIndex.firstIndex { $0.index > index } ?? completedByIndex.endIndex
         completedByIndex.insert((index, item), at: insertAt)
-        hasDirtyProgress = true
+        hasDirtyCompletedItems = true
     }
 
     func markInferenceFinished() {
         inferenceFinished = true
-        hasDirtyProgress = true
+        hasDirtyActiveLabel = true
     }
 
-    func consumeUpdateIfNeeded(force: Bool = false) -> (update: ScanPipelineUpdate?, isDone: Bool) {
-        guard force || hasDirtyProgress else {
+    func consumeUpdateIfNeeded(forceItems: Bool = false) -> (update: ScanPipelineUpdate?, isDone: Bool) {
+        guard forceItems || hasDirtyCompletedItems || hasDirtyActiveLabel else {
             return (nil, inferenceFinished)
         }
-        hasDirtyProgress = false
+        let shouldIncludeItems = forceItems || hasDirtyCompletedItems
+        hasDirtyCompletedItems = false
+        hasDirtyActiveLabel = false
+
         let snapshot = ScanPipelineUpdate(
-            orderedItems: completedByIndex.map(\.item),
+            orderedItems: shouldIncludeItems ? completedByIndex.map(\.item) : nil,
             completedCount: completedByIndex.count,
             activeFilename: activeFilename,
             activePath: activePath,
@@ -171,32 +181,69 @@ enum ScanPipelineCoordinator {
         }
     }
 
+    private static func partitionOffCooperativePool(
+        urls: [URL],
+        config: TidyConfig
+    ) async -> (instantItems: [(index: Int, item: ScanItem)], semanticCandidates: [(index: Int, url: URL)]) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = DeterministicFormatRouter.partition(urls: urls, config: config)
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
     static func execute(
         urls: [URL],
         config: TidyConfig,
         wrongCost: Double,
         service: ClassifierService,
+        ensureEngineReady: @escaping @MainActor @Sendable () async -> Bool,
         onUpdate: @escaping @MainActor @Sendable (ScanPipelineUpdate) -> Void
     ) async throws {
         guard !urls.isEmpty else { return }
 
+        let partitioned = await partitionOffCooperativePool(urls: urls, config: config)
+        if Task.isCancelled { return }
+
+        let accumulator = ScanProgressAccumulator()
+        if !partitioned.instantItems.isEmpty {
+            await accumulator.preloadInstantItems(partitioned.instantItems)
+            if let nextURL = partitioned.semanticCandidates.first?.url {
+                await accumulator.recordActiveInspecting(url: nextURL, clue: "Inspecting documents & images…")
+            }
+            let (initialUpdate, _) = await accumulator.consumeUpdateIfNeeded(forceItems: true)
+            if let initialUpdate {
+                await onUpdate(initialUpdate)
+            }
+        }
+
+        let semanticCandidates = partitioned.semanticCandidates
+        guard !semanticCandidates.isEmpty else {
+            return
+        }
+
+        let engineReady = await ensureEngineReady()
+        guard engineReady, !Task.isCancelled else {
+            throw CancellationError()
+        }
+
         let profile = service.runtimeProfile
-        let extractionWorkers = min(urls.count, max(1, profile.activeExtractionConcurrency))
-        let inferenceSlots = min(urls.count, max(1, min(service.inferenceSlotCount, profile.activeInferenceConcurrency)))
+        let extractionWorkers = min(semanticCandidates.count, max(1, profile.activeExtractionConcurrency))
+        let inferenceSlots = min(semanticCandidates.count, max(1, min(service.inferenceSlotCount, profile.activeInferenceConcurrency)))
         let fallbackTopKey = config.sortedTags.first?.key ?? "documents_notes"
 
         let queue = BoundedExtractionQueue(
-            urls: urls,
+            indexedURLs: semanticCandidates,
             producerCount: extractionWorkers,
             maxBufferedCount: extractionWorkers * 2 + inferenceSlots
         )
-        let accumulator = ScanProgressAccumulator()
 
         try await withTaskCancellationHandler {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask {
                     while !Task.isCancelled {
-                        try? await Task.sleep(nanoseconds: 40_000_000)
+                        try? await Task.sleep(nanoseconds: 120_000_000)
                         let (maybeUpdate, isDone) = await accumulator.consumeUpdateIfNeeded()
                         if let update = maybeUpdate {
                             await onUpdate(update)
@@ -243,6 +290,12 @@ enum ScanPipelineCoordinator {
                                     )
                                     if Task.isCancelled { break }
                                     await accumulator.recordCompleted(index: candidate.index, item: item)
+                                    if item.elapsedMs > 0 {
+                                        let cooldownNs = profile.performanceMode.interInferenceCooldownNanoseconds
+                                        if cooldownNs > 0 {
+                                            try? await Task.sleep(nanoseconds: cooldownNs)
+                                        }
+                                    }
                                 } catch {
                                     if Task.isCancelled || error is CancellationError || !service.isProcessRunning {
                                         throw error
@@ -275,7 +328,7 @@ enum ScanPipelineCoordinator {
                 try await group.waitForAll()
             }
 
-            let (finalUpdate, _) = await accumulator.consumeUpdateIfNeeded(force: true)
+            let (finalUpdate, _) = await accumulator.consumeUpdateIfNeeded(forceItems: true)
             if let finalUpdate {
                 await onUpdate(finalUpdate)
             }

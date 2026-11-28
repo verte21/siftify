@@ -40,21 +40,9 @@ struct LivingAuroraBackdrop: View {
     let stage: FlowStage
     var isDropTargeted: Bool = false
 
-    @State private var isWindowActiveAndVisible: Bool = true
-
     private var isEnergetic: Bool {
         if case .scanning = stage { return true }
         return isDropTargeted
-    }
-
-    private var frameInterval: TimeInterval {
-        if isDropTargeted {
-            return 1.0 / 24.0
-        }
-        if case .scanning = stage {
-            return 1.0 / 18.0
-        }
-        return 1.0 / 15.0
     }
 
     private var paletteColors: (Color, Color, Color, Color) {
@@ -106,48 +94,27 @@ struct LivingAuroraBackdrop: View {
     }
 
     var body: some View {
+        let (c1, c2, c3, c4) = paletteColors
+        let alphaBoost = isEnergetic ? 0.28 : 0.22
+
         ZStack {
             BehindWindowBlurView(material: .underWindowBackground)
 
             Color(red: 0.045, green: 0.06, blue: 0.115)
-                .opacity(0.84)
+                .opacity(0.86)
 
-            TimelineView(.animation(minimumInterval: frameInterval, paused: !isWindowActiveAndVisible)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let speed = isEnergetic ? 0.85 : 0.28
-                let (c1, c2, c3, c4) = paletteColors
+            Canvas { context, size in
+                let w = size.width
+                let h = size.height
+                let radius = max(w, h) * 0.56
 
-                Canvas(rendersAsynchronously: true) { context, size in
-                    let w = size.width
-                    let h = size.height
-                    let radius = max(w, h) * 0.56
-
-                    let p1 = CGPoint(
-                        x: w * (0.24 + 0.14 * sin(t * speed * 0.9)),
-                        y: h * (0.26 + 0.12 * cos(t * speed * 0.7))
-                    )
-                    let p2 = CGPoint(
-                        x: w * (0.78 + 0.13 * cos(t * speed * 0.8 + 1.1)),
-                        y: h * (0.30 + 0.15 * sin(t * speed * 0.65 + 0.5))
-                    )
-                    let p3 = CGPoint(
-                        x: w * (0.64 + 0.16 * sin(t * speed * 0.72 + 2.4)),
-                        y: h * (0.78 + 0.12 * cos(t * speed * 0.85 + 1.7))
-                    )
-                    let p4 = CGPoint(
-                        x: w * (0.22 + 0.12 * cos(t * speed * 0.6 + 3.1)),
-                        y: h * (0.76 + 0.11 * sin(t * speed * 0.78 + 2.0))
-                    )
-
-                    let alphaBoost = isEnergetic ? 0.30 : 0.22
-                    drawGlowOrb(in: &context, center: p1, radius: radius, color: c1, opacity: alphaBoost)
-                    drawGlowOrb(in: &context, center: p2, radius: radius * 0.92, color: c2, opacity: alphaBoost * 0.92)
-                    drawGlowOrb(in: &context, center: p3, radius: radius * 0.88, color: c3, opacity: alphaBoost * 0.84)
-                    drawGlowOrb(in: &context, center: p4, radius: radius * 0.78, color: c4, opacity: alphaBoost * 0.76)
-                }
+                drawGlowOrb(in: &context, center: CGPoint(x: w * 0.24, y: h * 0.26), radius: radius, color: c1, opacity: alphaBoost)
+                drawGlowOrb(in: &context, center: CGPoint(x: w * 0.78, y: h * 0.30), radius: radius * 0.92, color: c2, opacity: alphaBoost * 0.92)
+                drawGlowOrb(in: &context, center: CGPoint(x: w * 0.64, y: h * 0.78), radius: radius * 0.88, color: c3, opacity: alphaBoost * 0.84)
+                drawGlowOrb(in: &context, center: CGPoint(x: w * 0.22, y: h * 0.76), radius: radius * 0.78, color: c4, opacity: alphaBoost * 0.76)
             }
-            .animation(.easeInOut(duration: 0.75), value: stage)
-            .animation(.easeInOut(duration: 0.35), value: isDropTargeted)
+            .animation(.easeInOut(duration: 0.55), value: stage)
+            .animation(.easeInOut(duration: 0.30), value: isDropTargeted)
 
             LinearGradient(
                 colors: [
@@ -161,26 +128,6 @@ struct LivingAuroraBackdrop: View {
             .allowsHitTesting(false)
         }
         .ignoresSafeArea()
-        .onAppear {
-            refreshWindowVisibility()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshWindowVisibility()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            isWindowActiveAndVisible = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
-            refreshWindowVisibility()
-        }
-    }
-
-    private func refreshWindowVisibility() {
-        let appActive = NSApplication.shared.isActive
-        let anyVisible = NSApplication.shared.windows.contains { win in
-            !(win is NSPanel) && win.isVisible && win.occlusionState.contains(.visible)
-        }
-        isWindowActiveAndVisible = appActive && anyVisible
     }
 
     private func drawGlowOrb(
@@ -220,12 +167,11 @@ struct GlassSurfaceModifier: ViewModifier {
         content
             .background {
                 ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(Color.white.opacity(isHighlighted ? 0.075 : 0.042))
+                    shape.fill(Color(red: 0.085, green: 0.115, blue: 0.195).opacity(isHighlighted ? 0.74 : 0.64))
+                    shape.fill(Color.white.opacity(isHighlighted ? 0.065 : 0.038))
                     shape.fill(tint.opacity(isHighlighted ? tintOpacity * 1.9 : tintOpacity))
                 }
-                .shadow(color: Color.black.opacity(0.26), radius: 20, x: 0, y: 10)
-                .shadow(color: isHighlighted ? tint.opacity(0.22) : .clear, radius: 18, x: 0, y: 4)
+                .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 7)
             }
             .overlay {
                 shape.strokeBorder(
@@ -331,7 +277,7 @@ struct TranslucentGlassButtonStyle: ButtonStyle {
             .foregroundStyle(.white.opacity(0.92))
             .background {
                 ZStack {
-                    shape.fill(.ultraThinMaterial)
+                    shape.fill(Color(red: 0.10, green: 0.13, blue: 0.22).opacity(0.72))
                     shape.fill(Color.white.opacity(isHovered ? 0.12 : 0.065))
                 }
             }
@@ -359,29 +305,15 @@ struct ScanningLightSweep: View {
     var accent: Color = Color(red: 0.20, green: 0.82, blue: 0.96)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = CGFloat((t * 0.72).truncatingRemainder(dividingBy: 1.0))
-            GeometryReader { geo in
-                let w = geo.size.width
-                let offset = -w * 0.65 + phase * (w * 2.3)
-                LinearGradient(
-                    colors: [
-                        .clear,
-                        accent.opacity(0.18),
-                        Color.white.opacity(0.22),
-                        accent.opacity(0.14),
-                        .clear
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: w * 0.55)
-                .rotationEffect(.degrees(14))
-                .offset(x: offset)
-            }
-            .clipped()
-        }
+        LinearGradient(
+            colors: [
+                accent.opacity(0.10),
+                Color.white.opacity(0.06),
+                .clear
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
         .allowsHitTesting(false)
     }
 }

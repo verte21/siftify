@@ -37,7 +37,7 @@
           "path" : "Manuals & Guides"
         },
         "notes" : {
-          "description" : "Personal Markdown/text notes, meeting minutes, checklists, scratchpad drafts, and short writeups",
+          "description" : "Personal Markdown/text notes, meeting minutes, account recovery/backup codes, saved emails, checklists, scratchpad drafts, and short writeups",
           "path" : "Notes"
         },
         "papers_books" : {
@@ -60,7 +60,7 @@
       "path" : "Installers & Archives"
     },
     "invoices_finance" : {
-      "description" : "Paid/unpaid invoices, payment receipts, Stripe/PayPal billing statements, tax returns, bank statements, and purchase order confirmations",
+      "description" : "Paid/unpaid invoices, payment receipts, billing/payment confirmation emails, Stripe/PayPal billing statements, tax returns, bank statements, and purchase order confirmations (excluding travel/event tickets)",
       "path" : "Finance & Invoices"
     },
     "media_photos" : {

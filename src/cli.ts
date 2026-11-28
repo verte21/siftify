@@ -77,6 +77,11 @@ interface FileXRay {
   dimensions?: string | null;
   captureDevice?: string | null;
   isScreenCapture?: boolean | null;
+  ocrLineCount?: number | null;
+  textCoveragePercent?: number | null;
+  faceCount?: number | null;
+  hasBarcodeOrQR?: boolean | null;
+  imageLayoutKind?: string | null;
   visionTags: string[];
   archiveEntries: string[];
   extractionMethod?: string | null;
@@ -195,6 +200,11 @@ function buildCompactState(x: FileXRay): Record<string, unknown> {
   if (x.dimensions) state.dimensions = x.dimensions;
   if (x.captureDevice) state.camera_exif = capText(x.captureDevice, 100);
   if (x.isScreenCapture === true) state.is_screen_capture = true;
+  if (x.imageLayoutKind) state.image_layout = x.imageLayoutKind;
+  if (typeof x.ocrLineCount === "number" && x.ocrLineCount > 0) state.ocr_line_count = x.ocrLineCount;
+  if (typeof x.textCoveragePercent === "number" && x.textCoveragePercent > 0) state.text_coverage_pct = x.textCoveragePercent;
+  if (typeof x.faceCount === "number" && x.faceCount > 0) state.faces_detected = x.faceCount;
+  if (x.hasBarcodeOrQR === true) state.has_barcode_or_qr = true;
   if (typeof x.durationSeconds === "number") state.duration_sec = Math.round(x.durationSeconds * 10) / 10;
   if (x.visionTags.length > 0) state.visual_scene_tags = x.visionTags.slice(0, 5);
   if (x.archiveEntries.length > 0) state.archive_contents = x.archiveEntries.slice(0, 15).map((e) => capText(e, 80));
@@ -203,6 +213,9 @@ function buildCompactState(x: FileXRay): Record<string, unknown> {
 }
 
 function summarizeSignals(x: FileXRay): string {
+  if (x.extractionMethod === "stage0_container") {
+    return `Container(.${x.ext.toUpperCase()})`;
+  }
   const parts: string[] = [];
   if (x.downloadedFrom.length > 0) {
     try {
@@ -215,9 +228,12 @@ function summarizeSignals(x: FileXRay): string {
   const len = x.textPreview?.length ?? 0;
   const pg = typeof x.pageCount === "number" ? `${x.pageCount}p,` : "";
   if (x.extractionMethod === "apple_vision_ocr" && len > 0) {
-    parts.push(`VisionOCR(${len}c)`);
+    const cov = typeof x.textCoveragePercent === "number" ? `,${x.textCoveragePercent}%` : "";
+    parts.push(`VisionOCR(${len}c${cov})`);
   } else if (x.extractionMethod?.startsWith("pdf") && len > 0) {
     parts.push(`PDF(${pg}${len}c)`);
+  } else if (x.extractionMethod === "email_message" && len > 0) {
+    parts.push(`Email(${len}c)`);
   } else if (x.extractionMethod === "office_textutil" && len > 0) {
     parts.push(`${x.ext.toUpperCase()}(${len}c)`);
   } else if (x.extractionMethod === "pptx_slides" && len > 0) {
@@ -503,7 +519,67 @@ async function main() {
     elapsedMs: number;
   };
 
+  const builtInCategoryKeys = new Set([
+    "documents_notes",
+    "invoices_finance",
+    "fpv_hobby",
+    "3d_prints",
+    "screenshots_ui",
+    "code_configs",
+    "installers_archives",
+    "media_photos",
+  ]);
+
+  const stage0ExtensionMap: Record<string, { tagKey: string; keywords: string[] }> = {};
+  for (const ext of ["3mf", "stl", "step", "stp", "iges", "igs", "f3d", "f3z", "scad", "gcode", "gco", "bgcode", "amf", "blend", "skp", "dwg", "dxf", "fcstd", "sldprt", "sldasm", "ipt"]) {
+    stage0ExtensionMap[ext] = { tagKey: "3d_prints", keywords: ["3d", "stl", "3mf", "cad", "slicer", "mesh"] };
+  }
+  for (const ext of ["dmg", "pkg", "mpkg", "iso", "xip", "ipsw", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "apk", "ipa", "exe", "msi", "deb", "rpm", "appimage"]) {
+    stage0ExtensionMap[ext] = { tagKey: "installers_archives", keywords: ["installer", "dmg", "pkg", "archive"] };
+  }
+  for (const ext of ["bbl", "bfl"]) {
+    stage0ExtensionMap[ext] = { tagKey: "fpv_hobby", keywords: ["fpv", "betaflight", "blackbox", "whoop", "drone"] };
+  }
+  for (const ext of ["mp3", "m4a", "wav", "flac", "aac", "ogg", "oga", "opus", "aiff", "aif", "alac", "wma", "caf", "mid", "midi"]) {
+    stage0ExtensionMap[ext] = { tagKey: "media_photos", keywords: ["audio", "music", "podcast", "sound", "voice"] };
+  }
+  for (const ext of ["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "m2ts", "3gp", "flv", "wmv"]) {
+    stage0ExtensionMap[ext] = { tagKey: "media_photos", keywords: ["video", "movie", "footage", "clip"] };
+  }
+  for (const ext of ["py", "ipynb", "ts", "tsx", "js", "jsx", "mjs", "cjs", "swift", "rs", "go", "sh", "zsh", "bash", "fish", "rb", "php", "java", "kt", "kts", "c", "cpp", "cc", "cxx", "h", "hpp", "cs", "lua", "zig", "scala", "sql", "sqlite", "sqlite3", "db", "parquet", "arrow", "wasm", "toml", "yaml", "yml"]) {
+    stage0ExtensionMap[ext] = { tagKey: "code_configs", keywords: ["code", "script", "sql", "database", "repo"] };
+  }
+
+  function tryStage0Route(x: FileXRay): ClassifiedEntry | null {
+    if (x.extractionMethod !== "stage0_container") return null;
+    const ext = x.ext.toLowerCase();
+    const match = stage0ExtensionMap[ext];
+    if (!match) return null;
+    const rule = config.folders[match.tagKey];
+    if (!rule) return null;
+    const dottedExt = `.${ext}`;
+    for (const [key, folder] of Object.entries(config.folders)) {
+      if (builtInCategoryKeys.has(key) || folder.enabled === false) continue;
+      const hay = `${folder.path} ${folder.description}`.toLowerCase();
+      if (hay.includes(dottedExt) || match.keywords.some((kw) => hay.includes(kw))) {
+        return null;
+      }
+    }
+    return {
+      x,
+      signals: summarizeSignals(x),
+      isDeferred: rule.enabled === false,
+      effectiveKey: match.tagKey,
+      folderPath: rule.path,
+      conf: 0.97,
+      elapsedMs: 0,
+    };
+  }
+
   async function classifySingleXRay(x: FileXRay): Promise<ClassifiedEntry> {
+    const stage0 = tryStage0Route(x);
+    if (stage0) return stage0;
+
     const state = buildCompactState(x);
     const t0 = performance.now();
     const res = await fetch(`${baseUrl}/v1/systemone`, {
@@ -515,7 +591,7 @@ async function main() {
           destination: {
             type: "act",
             instructions:
-              "Select the single destination folder where this macOS file clearly belongs based on its filename, extension, download URL, camera EXIF, visual scene tags, OCR/text preview, and metadata.",
+              "Select the single destination folder where this macOS file belongs. Prioritize what the file actually is: photos, portraits, memes, and graphics with minor caption text belong in Photos & Media unless they are UI screenshots, invoices/receipts, or full-page documents; boarding passes and event/train/flight tickets belong in Documents even when a price is shown; account recovery codes and saved notes belong in Documents rather than Code & Data.",
             criteria,
             costs: {
               wrong: wrongCost,

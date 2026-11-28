@@ -113,12 +113,6 @@ final class TidyStore {
         loadUndoHistory()
         refreshCandidateCount()
         startHealthPolling()
-
-        if modelState.isInstalled {
-            Task {
-                _ = await self.ensureEngineRunning()
-            }
-        }
     }
 
     static func detectWorkspaceRoot() -> URL? {
@@ -361,7 +355,7 @@ final class TidyStore {
                 guard let self else { return }
                 if !self.isScanning,
                    self.engineOnline,
-                   (CFAbsoluteTimeGetCurrent() - self.lastEngineActivityTime) > 600.0 {
+                   (CFAbsoluteTimeGetCurrent() - self.lastEngineActivityTime) > 60.0 {
                     self.service.stopServer()
                     withAnimation(.easeInOut(duration: 0.2)) {
                         self.engineOnline = false
@@ -759,31 +753,27 @@ final class TidyStore {
                 return
             }
 
-            let ready = await self.ensureEngineRunning()
-            guard ready, !Task.isCancelled else {
-                await MainActor.run { self.isScanning = false }
-                return
-            }
-
             do {
                 try await ScanPipelineCoordinator.execute(
                     urls: urls,
                     config: cfgSnapshot,
                     wrongCost: costSnapshot,
-                    service: self.service
+                    service: self.service,
+                    ensureEngineReady: { [weak self] in
+                        guard let self else { return false }
+                        return await self.ensureEngineRunning()
+                    }
                 ) { [weak self] update in
                     guard let self else { return }
-                    withAnimation(.snappy(duration: 0.20)) {
-                        if !update.activeFilename.isEmpty {
-                            self.currentScanningFilename = update.activeFilename
-                        }
-                        if self.items.count != update.orderedItems.count {
-                            self.items = update.orderedItems
-                            self.scanProgressCurrent = update.completedCount
-                            self.lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
-                            if self.selectedItemID == nil, let first = update.orderedItems.first {
-                                self.selectedItemID = first.id
-                            }
+                    if !update.activeFilename.isEmpty {
+                        self.currentScanningFilename = update.activeFilename
+                    }
+                    if let updatedItems = update.orderedItems {
+                        self.items = updatedItems
+                        self.scanProgressCurrent = update.completedCount
+                        self.lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
+                        if self.selectedItemID == nil, let first = updatedItems.first {
+                            self.selectedItemID = first.id
                         }
                     }
                 }

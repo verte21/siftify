@@ -329,6 +329,58 @@ struct FlowCustomizeOverlay: View {
                         .buttonStyle(.plain)
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("SPEED & COOLING")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.white.opacity(0.50))
+
+                    HStack(spacing: 8) {
+                        ForEach(ScanPerformanceMode.allCases) { mode in
+                            let selected = store.performanceMode == mode
+                            let tintColor: Color = mode == .quiet
+                                ? Color(red: 0.24, green: 0.88, blue: 0.62)
+                                : (mode == .fast ? Color(red: 0.98, green: 0.72, blue: 0.26) : Color(red: 0.32, green: 0.82, blue: 0.98))
+                            Button {
+                                withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                                    store.performanceMode = mode
+                                }
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: mode.icon)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(selected ? tintColor : .white.opacity(0.60))
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(mode.title)
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(.white)
+                                        Text(mode.subtitle)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.white.opacity(0.56))
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 9)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .fill(selected ? Color.white.opacity(0.13) : Color.white.opacity(0.04))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                .strokeBorder(
+                                                    selected ? tintColor.opacity(0.72) : Color.white.opacity(0.09),
+                                                    lineWidth: selected ? 1.3 : 1.0
+                                                )
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.top, 4)
             }
 
             Divider()

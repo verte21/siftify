@@ -177,6 +177,16 @@ final class FlowStore {
         }
     }
     var scanScope: ScanScope = .all
+    var performanceMode: ScanPerformanceMode = .balanced {
+        didSet {
+            UserDefaults.standard.set(performanceMode.rawValue, forKey: Self.performanceModeDefaultsKey)
+            if oldValue != performanceMode, !isScanning, service.isProcessRunning {
+                service.stopServer()
+                engineOnline = false
+                isStartingEngine = false
+            }
+        }
+    }
     var carefulness: CarefulnessPreset = .balanced {
         didSet {
             wrongCost = carefulness.wrongCost
@@ -228,6 +238,7 @@ final class FlowStore {
     private var toastDismissTask: Task<Void, Never>? = nil
 
     nonisolated private static let nonisolatedIgnoredExtensions: Set<String> = ["crdownload", "part", "download", "tmp"]
+    private static let performanceModeDefaultsKey = "siftify.performanceMode"
 
     init() {
         let fm = FileManager.default
@@ -246,6 +257,10 @@ final class FlowStore {
         let initialPreset = CarefulnessPreset.closest(to: loadedConfig.costs.wrong)
         self.carefulness = initialPreset
         self.wrongCost = initialPreset.wrongCost
+        if let savedPerfRaw = UserDefaults.standard.string(forKey: Self.performanceModeDefaultsKey),
+           let savedPerf = ScanPerformanceMode(rawValue: savedPerfRaw) {
+            self.performanceMode = savedPerf
+        }
 
         let manager = ModelManager(appSupportDirectory: support)
         self.modelManager = manager
@@ -283,12 +298,11 @@ final class FlowStore {
         }
         startHealthPolling()
 
-        if initialModel.isInstalled {
+        if initialModel.isInstalled,
+           ProcessInfo.processInfo.environment["SIFTIFY_AUTOSCAN"] == "1",
+           self.targetFolderURL != nil {
             Task {
-                _ = await self.ensureEngineRunning()
-                if ProcessInfo.processInfo.environment["SIFTIFY_AUTOSCAN"] == "1", self.targetFolderURL != nil {
-                    self.startPreviewScan()
-                }
+                self.startPreviewScan()
             }
         }
     }
@@ -556,7 +570,7 @@ final class FlowStore {
                 guard let self else { return }
                 if !self.isScanning,
                    self.engineOnline,
-                   (CFAbsoluteTimeGetCurrent() - self.lastEngineActivityTime) > 600.0 {
+                   (CFAbsoluteTimeGetCurrent() - self.lastEngineActivityTime) > 60.0 {
                     self.service.stopServer()
                     withAnimation(.easeInOut(duration: 0.25)) {
                         self.engineOnline = false
@@ -602,7 +616,7 @@ final class FlowStore {
         }
 
         do {
-            try service.startEmbeddedServer(modelURL: modelURL)
+            try service.startEmbeddedServer(modelURL: modelURL, performanceMode: performanceMode)
         } catch {
             isStartingEngine = false
             showToast("Could not start local organizer engine: \(error.localizedDescription)", isError: true)
@@ -1461,36 +1475,27 @@ final class FlowStore {
                 return
             }
 
-            let ready = await self.ensureEngineRunning()
-            guard ready, !Task.isCancelled else {
-                await MainActor.run {
-                    withAnimation(.spring(response: 0.46, dampingFraction: 0.82)) {
-                        self.isScanning = false
-                        self.stage = .pickFolder
-                    }
-                }
-                return
-            }
-
             do {
                 try await ScanPipelineCoordinator.execute(
                     urls: urls,
                     config: cfgSnapshot,
                     wrongCost: costSnapshot,
-                    service: self.service
+                    service: self.service,
+                    ensureEngineReady: { [weak self] in
+                        guard let self else { return false }
+                        return await self.ensureEngineRunning()
+                    }
                 ) { [weak self] update in
                     guard let self else { return }
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                        if !update.activeFilename.isEmpty {
-                            self.currentScanningFilename = update.activeFilename
-                            self.currentScanningPath = update.activePath
-                            self.currentScanningClue = update.activeClue
-                        }
-                        if self.items.count != update.orderedItems.count {
-                            self.items = update.orderedItems
-                            self.scanProgressCurrent = update.completedCount
-                            self.lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
-                        }
+                    if !update.activeFilename.isEmpty {
+                        self.currentScanningFilename = update.activeFilename
+                        self.currentScanningPath = update.activePath
+                        self.currentScanningClue = update.activeClue
+                    }
+                    if let updatedItems = update.orderedItems {
+                        self.items = updatedItems
+                        self.scanProgressCurrent = update.completedCount
+                        self.lastEngineActivityTime = CFAbsoluteTimeGetCurrent()
                     }
                 }
             } catch {

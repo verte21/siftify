@@ -164,6 +164,15 @@ final class ClassifierService: @unchecked Sendable {
 
     private func calibratedTemperature(optionCount k: Int) -> Double {
         guard isCalibratedBasalModel else { return 1.0 }
+        let smallOptionTemp = bucketTemps.first(where: { $0.lo <= 2 && $0.hi >= 10 })?.temp ?? 1.7062550705226853
+        let mediumOptionTemp = bucketTemps.first(where: { $0.lo <= 11 && $0.hi >= 20 })?.temp ?? 0.9576032806985735
+        if k <= 4 {
+            return smallOptionTemp
+        }
+        if k < 11 {
+            let progress = Double(k - 4) / 7.0
+            return smallOptionTemp - progress * (smallOptionTemp - mediumOptionTemp)
+        }
         for b in bucketTemps where k >= b.lo && k <= b.hi {
             return b.temp
         }
@@ -251,9 +260,12 @@ final class ClassifierService: @unchecked Sendable {
         return false
     }
 
-    func startEmbeddedServer(modelURL: URL) throws {
+    func startEmbeddedServer(modelURL: URL, performanceMode: ScanPerformanceMode = .balanced) throws {
         lock.lock()
-        if let proc = managedProcess, proc.isRunning, activeModelPath == modelURL.path {
+        if let proc = managedProcess,
+           proc.isRunning,
+           activeModelPath == modelURL.path,
+           activeProfile.performanceMode == performanceMode {
             lock.unlock()
             return
         }
@@ -271,7 +283,10 @@ final class ClassifierService: @unchecked Sendable {
 
         let modelAttrs = try? FileManager.default.attributesOfItem(atPath: modelURL.path)
         let modelSize = (modelAttrs?[.size] as? NSNumber)?.int64Value ?? 1_700_000_000
-        let profile = HardwareRuntimeProfile.resolve(modelSizeBytes: modelSize)
+        let profile = HardwareRuntimeProfile.resolve(
+            modelSizeBytes: modelSize,
+            performanceMode: performanceMode
+        )
 
         let port = Self.findAvailablePort(preferred: 8766)
         let proc = Process()
@@ -282,9 +297,15 @@ final class ClassifierService: @unchecked Sendable {
             "--host", "127.0.0.1",
             "--port", "\(port)",
             "-ngl", "99",
+            "--fit", "off",
             "-c", "\(profile.totalContextTokens)",
+            "-b", "\(profile.batchSize)",
+            "-ub", "\(profile.microBatchSize)",
             "-np", "\(profile.inferenceSlotCount)",
             "-t", "\(profile.engineCpuThreadCount)",
+            "--cache-ram", "0",
+            "--no-cache-idle-slots",
+            "--ctx-checkpoints", "0",
             "-cb",
             "-fa", "on",
             "--no-webui",
@@ -373,10 +394,10 @@ final class ClassifierService: @unchecked Sendable {
         return cleaned
     }
 
-    private static func compactPreviewForClassifier(_ preview: String, maxChars: Int = 760) -> String {
+    private static func compactPreviewForClassifier(_ preview: String, maxChars: Int = 360) -> String {
         guard preview.count > maxChars else { return preview }
-        let headCount = 560
-        let tailCount = 180
+        let headCount = 260
+        let tailCount = 95
         let head = String(preview.prefix(headCount)).trimmingCharacters(in: .whitespacesAndNewlines)
         let tail = String(preview.suffix(tailCount)).trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(head)\n…\n\(tail)"
@@ -387,28 +408,33 @@ final class ClassifierService: @unchecked Sendable {
         return String(text.prefix(maxChars)) + "…"
     }
 
-    private func buildCompactStateJSON(_ x: FileXRayData, previewCharLimit: Int = 760) throws -> String {
+    private func buildCompactStateJSON(_ x: FileXRayData, previewCharLimit: Int = 360) throws -> String {
         var state: [String: Any] = [
-            "filename": Self.capText(x.filename, maxChars: 180),
+            "filename": Self.capText(x.filename, maxChars: 140),
             "extension": x.ext.isEmpty ? "(none)" : ".\(x.ext)",
             "size_kb": (Double(x.sizeBytes) / 1024.0 * 10.0).rounded() / 10.0
         ]
-        if let uti = x.uti { state["macos_type"] = Self.capText(uti, maxChars: 80) }
+        if let uti = x.uti { state["macos_type"] = Self.capText(uti, maxChars: 64) }
         let urls = Self.compactDownloadURLs(x.downloadedFrom)
         if !urls.isEmpty { state["downloaded_from_urls"] = urls }
-        if let title = x.spotlightTitle { state["document_title"] = Self.capText(title, maxChars: 180) }
+        if let title = x.spotlightTitle { state["document_title"] = Self.capText(title, maxChars: 140) }
         if !x.authors.isEmpty {
-            state["authors"] = Array(x.authors.prefix(4)).map { Self.capText($0, maxChars: 60) }
+            state["authors"] = Array(x.authors.prefix(3)).map { Self.capText($0, maxChars: 50) }
         }
-        if let subj = x.subject { state["document_subject"] = Self.capText(subj, maxChars: 200) }
+        if let subj = x.subject { state["document_subject"] = Self.capText(subj, maxChars: 140) }
         if let pages = x.pageCount { state["page_or_slide_count"] = pages }
         if let dims = x.dimensions { state["dimensions"] = dims }
-        if let cap = x.captureDevice { state["camera_exif"] = Self.capText(cap, maxChars: 100) }
+        if let cap = x.captureDevice { state["camera_exif"] = Self.capText(cap, maxChars: 80) }
         if x.isScreenCapture == true { state["is_screen_capture"] = true }
+        if let layout = x.imageLayoutKind { state["image_layout"] = layout }
+        if let lines = x.ocrLineCount, lines > 0 { state["ocr_line_count"] = lines }
+        if let coverage = x.textCoveragePercent, coverage > 0 { state["text_coverage_pct"] = coverage }
+        if let faces = x.faceCount, faces > 0 { state["faces_detected"] = faces }
+        if x.hasBarcodeOrQR == true { state["has_barcode_or_qr"] = true }
         if let dur = x.durationSeconds { state["duration_sec"] = (dur * 10.0).rounded() / 10.0 }
-        if !x.visionTags.isEmpty { state["visual_scene_tags"] = Array(x.visionTags.prefix(5)) }
+        if !x.visionTags.isEmpty { state["visual_scene_tags"] = Array(x.visionTags.prefix(4)) }
         if !x.archiveEntries.isEmpty {
-            state["archive_contents"] = Array(x.archiveEntries.prefix(15)).map { Self.capText($0, maxChars: 80) }
+            state["archive_contents"] = Array(x.archiveEntries.prefix(8)).map { Self.capText($0, maxChars: 48) }
         }
         if let preview = x.textPreview, previewCharLimit > 0 {
             state["extracted_content_preview"] = Self.compactPreviewForClassifier(preview, maxChars: previewCharLimit)
@@ -440,6 +466,10 @@ final class ClassifierService: @unchecked Sendable {
         wrongCost: Double,
         slotID: Int? = nil
     ) async throws -> ScanItem {
+        if let deterministicItem = DeterministicFormatRouter.classifyIfUnambiguous(xray: xray, config: config) {
+            return deterministicItem
+        }
+
         let t0 = CFAbsoluteTimeGetCurrent()
         let stateJSON = try buildCompactStateJSON(xray)
 
@@ -467,7 +497,7 @@ final class ClassifierService: @unchecked Sendable {
             xray: xray,
             stateJSON: stateJSON,
             pretokenizedState: pretokenizedState,
-            question: "Select the single destination folder where this macOS file clearly belongs based on its filename, extension, download URL, camera EXIF, visual scene tags, OCR/text preview, and metadata.",
+            question: "Choose the best destination folder for this macOS file. Photos/memes with minor captions go to Photos & Media; tickets go to Documents; recovery codes go to Documents.",
             options: topPairs,
             slotID: slotID
         )
@@ -643,7 +673,7 @@ final class ClassifierService: @unchecked Sendable {
             return existing
         }
 
-        let tokens = try await tokenizeSegment("}", addSpecial: false, parseSpecial: false)
+        let tokens = try await tokenizeSegment("\"}", addSpecial: false, parseSpecial: false)
         lock.withLock {
             cachedCloseBraceAnchorTokens = tokens
         }
@@ -657,7 +687,7 @@ final class ClassifierService: @unchecked Sendable {
 
         let braceAnchor = try await resolveCloseBraceAnchorTokens()
         guard !braceAnchor.isEmpty else { return nil }
-        let combined = try await tokenizeSegment("}" + questionTail, addSpecial: false, parseSpecial: true)
+        let combined = try await tokenizeSegment("\"}" + questionTail, addSpecial: false, parseSpecial: true)
         guard combined.count > braceAnchor.count, Array(combined.prefix(braceAnchor.count)) == braceAnchor else {
             return nil
         }
