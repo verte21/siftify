@@ -233,10 +233,11 @@ struct SidebarView: View {
                         .contentTransition(.numericText())
                 }
                 Slider(value: $store.wrongCost, in: 1.6...4.0, step: 0.1) {
-                    Text("Strictness")
+                    EmptyView()
                 } onEditingChanged: { editing in
                     if !editing { store.saveConfigToDisk() }
                 }
+                .labelsHidden()
                 .controlSize(.mini)
             }
         }

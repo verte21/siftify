@@ -411,10 +411,116 @@ code {
   border: 1px solid rgba(255, 255, 255, 0.10);
 }
 
-/* Hero App Screenshot Frame */
+/* Hero App Screenshot Showcase & Accessible Tablist */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
 .hero-showcase {
-  margin: 2.6rem auto 0;
-  max-width: 980px;
+  margin: 2.4rem auto 0;
+  max-width: 1020px;
+}
+
+.showcase-tablist-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 0.9rem;
+}
+
+.showcase-tablist {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+  --fade-size: 2.5rem;
+  --fade-dir: right;
+  --fade-start-pos: 0;
+  --fade-end-pos: 100%;
+  scroll-padding-inline: var(--fade-size);
+  padding: 0.3rem 0.5rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-glass);
+  box-shadow: var(--shadow-ambient);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation: reveal-fade-start linear both, hide-fade-end linear both;
+  animation-timeline: scroll(self inline);
+  animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+}
+
+.showcase-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.showcase-tablist [role="tab"] {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0.48rem 0.88rem;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.showcase-tablist [role="tab"]:hover {
+  color: var(--text-primary);
+  background: rgba(128, 154, 198, 0.12);
+}
+
+.showcase-tablist [role="tab"][aria-selected="true"] {
+  color: var(--text-primary);
+  background: rgba(56, 226, 196, 0.12);
+}
+
+.showcase-tablist [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.82rem 0.18rem;
+  border-block-end: 2.5px solid var(--accent-mint);
+}
+
+.showcase-panels {
+  display: grid;
+}
+
+.showcase-panels > [role="tabpanel"] {
+  grid-area: 1 / 1;
 }
 
 .showcase-frame {
@@ -428,7 +534,8 @@ code {
   -webkit-backdrop-filter: blur(20px);
 }
 
-.showcase-frame img {
+.showcase-frame img,
+.showcase-frame video {
   display: block;
   width: 100%;
   height: auto;
@@ -437,8 +544,38 @@ code {
 
 .showcase-frame figcaption {
   margin-top: 0.7rem;
-  font-size: 0.83rem;
+  font-size: 0.84rem;
   color: var(--text-muted);
+}
+
+.showcase-caption-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-inline: 0.35rem;
+  text-align: left;
+}
+
+.gif-toggle-btn {
+  flex: none;
+  appearance: none;
+  min-block-size: 32px;
+  padding: 0.34rem 0.82rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-glass);
+  background: var(--bg-card-strong);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.gif-toggle-btn:hover {
+  border-color: var(--border-highlight);
 }
 
 /* Section Layout */

@@ -90,19 +90,141 @@
           v0.4.0 · Universal Apple Silicon (<code>arm64</code>) · 13 MB installer · SHA-256 <code>3495878ffc57…7d5dac</code>
         </p>
 
-        <div class="hero-showcase">
-          <figure class="showcase-frame">
-            <img
-              src="screenshots/siftify-glass.png"
-              alt="Siftify Liquid Glass review window showing grouped folder stacks, confidence presets, Keeping Safe in Place strip, and Organize button on macOS"
-              width="1960"
-              height="1724"
-              fetchpriority="high"
+        <div class="hero-showcase" data-showcase-tabs>
+          <div class="showcase-tablist-wrap">
+            <div
+              class="showcase-tablist"
+              role="tablist"
+              focusgroup="tablist nomemory"
+              aria-label="Siftify interface previews"
             >
-            <figcaption>
-              Preview every folder stack before a single file moves — adjust carefulness in 0 ms, inspect individual files, or route directly into your own Mac folders.
-            </figcaption>
-          </figure>
+              <button type="button" role="tab" id="tab-walkthrough" aria-selected="true" tabindex="0" focusgroupstart>
+                60fps Walkthrough
+              </button>
+              <button type="button" role="tab" id="tab-stacks" aria-selected="false" tabindex="-1">
+                Folder Stacks
+              </button>
+              <button type="button" role="tab" id="tab-home" aria-selected="false" tabindex="-1">
+                Drop Portal &amp; Folders
+              </button>
+              <button type="button" role="tab" id="tab-inspector" aria-selected="false" tabindex="-1">
+                File Clues Inspector
+              </button>
+              <button type="button" role="tab" id="tab-customize" aria-selected="false" tabindex="-1">
+                Speed &amp; Cooling
+              </button>
+              <button type="button" role="tab" id="tab-pro" aria-selected="false" tabindex="-1">
+                Siftify Pro
+              </button>
+            </div>
+          </div>
+
+          <div class="showcase-panels">
+            <div role="tabpanel" id="panel-walkthrough" aria-labelledby="tab-walkthrough">
+              <figure class="showcase-frame">
+                <video
+                  id="walkthrough-video"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="metadata"
+                  width="1536"
+                  height="1344"
+                  poster="screenshots/siftify-poster.jpg"
+                  aria-label="60fps walkthrough of Siftify cycling from the Downloads drop portal through live orbital sifting, grouped folder stacks, file inspector, and 1-click Undo"
+                >
+                  <source src="screenshots/siftify-demo.mp4" type="video/mp4">
+                </video>
+                <figcaption class="showcase-caption-bar">
+                  <span>End-to-end flow at 60fps: pick a folder, preview grouped stacks, inspect clues, organize, and undo in one click.</span>
+                  <button type="button" class="gif-toggle-btn" data-video-toggle>
+                    Pause video
+                  </button>
+                </figcaption>
+              </figure>
+            </div>
+
+            <div role="tabpanel" id="panel-stacks" aria-labelledby="tab-stacks" hidden="until-found">
+              <figure class="showcase-frame">
+                <img
+                  src="screenshots/siftify-glass.png"
+                  alt="Siftify Liquid Glass review window showing six grouped folder stacks, linked Mac destination paths, Keeping Safe in Place strip, and Organize 11 Files button on macOS"
+                  width="1992"
+                  height="1824"
+                  fetchpriority="low"
+                  loading="lazy"
+                >
+                <figcaption>
+                  Preview every folder stack before a single file moves — adjust carefulness in 0 ms, link existing Mac folders, or inspect individual files.
+                </figcaption>
+              </figure>
+            </div>
+
+            <div role="tabpanel" id="panel-home" aria-labelledby="tab-home" hidden="until-found">
+              <figure class="showcase-frame">
+                <img
+                  src="screenshots/siftify-home.png"
+                  alt="Siftify Home screen showing Sift Downloads portal, Into Your Folders Mac destination dock, Carefulness presets, and Cool &amp; Quiet / Balanced / Fast performance modes"
+                  width="1992"
+                  height="1824"
+                  fetchpriority="low"
+                  loading="lazy"
+                >
+                <figcaption>
+                  Drop any messy folder onto the portal, link real Mac directories in the glass dock, and choose Cool &amp; Quiet, Balanced, or Fast Apple Silicon pacing.
+                </figcaption>
+              </figure>
+            </div>
+
+            <div role="tabpanel" id="panel-inspector" aria-labelledby="tab-inspector" hidden="until-found">
+              <figure class="showcase-frame">
+                <img
+                  src="screenshots/siftify-inspector.png"
+                  alt="Siftify Documents stack inspector showing human-readable X-Ray clues, Very Sure confidence badges, and smart subfolder routing pills"
+                  width="1992"
+                  height="1824"
+                  fetchpriority="low"
+                  loading="lazy"
+                >
+                <figcaption>
+                  Click any stack to verify exact X-Ray clues — arXiv PDFs, QR boarding passes, resumes, and scanned leases — or override any destination.
+                </figcaption>
+              </figure>
+            </div>
+
+            <div role="tabpanel" id="panel-customize" aria-labelledby="tab-customize" hidden="until-found">
+              <figure class="showcase-frame">
+                <img
+                  src="screenshots/siftify-customize.png"
+                  alt="Siftify Destination Folders and Style sheet showing linked ~/Documents/Taxes and ~/3D Printing folders, All Files default scope, Carefulness presets, and Speed &amp; Cooling modes"
+                  width="1992"
+                  height="1824"
+                  fetchpriority="low"
+                  loading="lazy"
+                >
+                <figcaption>
+                  Manage linked Mac folders, custom plain-English rules, All Files default scope, and thermal-aware Speed &amp; Cooling modes in one place.
+                </figcaption>
+              </figure>
+            </div>
+
+            <div role="tabpanel" id="panel-pro" aria-labelledby="tab-pro" hidden="until-found">
+              <figure class="showcase-frame">
+                <img
+                  src="screenshots/siftify-pro.png"
+                  alt="Siftify Pro workbench showing Metal GPU Q8_0 status, continuous Bayes confidence slider, per-file X-Ray signal badges, calibrated top and subtag probability bars, and extracted PDF text"
+                  width="2552"
+                  height="1592"
+                  fetchpriority="low"
+                  loading="lazy"
+                >
+                <figcaption>
+                  Need deep telemetry? <strong>Siftify Pro</strong> exposes full File X-Ray payloads, calibrated top &amp; subtag probability bars, and continuous Bayes threshold tuning.
+                </figcaption>
+              </figure>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -112,7 +234,7 @@
         <div class="section-header">
           <h2>Reads what a file actually is — not just its filename</h2>
           <p>
-            Generic <code>IMG_4821.png</code> screenshots and <code>scan_004.pdf</code> downloads carry zero clues in their names. Siftify inspects real content and provenance locally on your Mac.
+            Generic <code>IMG_9042.png</code> screenshots and <code>scan_02.pdf</code> downloads carry zero clues in their names. Siftify inspects real content and provenance locally on your Mac.
           </p>
         </div>
 
@@ -126,9 +248,9 @@
                 <line x1="16" y1="17" x2="8" y2="17"></line>
               </svg>
             </div>
-            <h3>Deep X-Ray Extraction</h3>
+            <h3>Deep X-Ray + Stage 0 Routing</h3>
             <p>
-              Combines Apple Vision OCR on images &amp; scanned PDFs, PDFKit text, Office/EPUB/iWork previews, Spotlight <code>kMDItemWhereFroms</code> download URLs, archive manifests, 3D <code>.stl</code> headers, and Betaflight Blackbox <code>.bbl</code> logs.
+              Routes unambiguous 3D, archive, code, and Blackbox <code>.bbl</code> containers in <code>&lt; 1 ms</code>, while combining Apple Vision OCR, PDFKit text, Office/EPUB previews, and Spotlight <code>kMDItemWhereFroms</code> URLs on opaque files.
             </p>
           </li>
 
@@ -169,9 +291,9 @@
                 <line x1="15" y1="20" x2="15" y2="23"></line>
               </svg>
             </div>
-            <h3>100% Local Apple Silicon Metal</h3>
+            <h3>Adaptive Speed &amp; Cooling</h3>
             <p>
-              Runs a bundled Metal engine strictly on <code>127.0.0.1</code> loopback in <code>--offline</code> mode. On first launch, it downloads the <code>1.70 GB</code> local model once — after that, turn Wi-Fi completely off and sort anything.
+              Runs a bundled Metal engine strictly on <code>127.0.0.1</code> loopback in <code>--offline</code> mode, scaling slots to your Apple Silicon chip with <strong>Cool &amp; Quiet</strong>, <strong>Balanced</strong>, and <strong>Fast</strong> modes.
             </p>
           </li>
 
@@ -195,9 +317,9 @@
                 <line x1="12" y1="19" x2="20" y2="19"></line>
               </svg>
             </div>
-            <h3>Full Keyboard Control + CLI</h3>
+            <h3>Siftify Pro + CLI Companion</h3>
             <p>
-              Navigate panes effortlessly with <code>Esc</code>, <code>⌘,</code>, <code>←</code>/<code>→</code> stack stepping, <code>1</code>/<code>2</code>/<code>3</code> carefulness presets, and <code>⌘↩</code> — or automate from Terminal with the companion CLI.
+              Inspect raw X-Ray JSON and probability distributions in <code>Siftify Pro.app</code>, navigate every view from the keyboard, or automate folder sorting from Terminal with <code>bun run sift</code>.
             </p>
           </li>
         </ul>
@@ -238,7 +360,7 @@
           <div class="safety-item">
             <h3>Skips Active Downloads &amp; Bundles</h3>
             <p>
-              Only top-level regular files are scanned. Existing subfolders, <code>.app</code> packages, hidden dotfiles, and <code>.crdownload</code>/<code>.part</code> downloads stay untouched.
+              All top-level regular files are scanned by default while existing subfolders, <code>.app</code> packages, hidden dotfiles, and <code>.crdownload</code>/<code>.part</code> downloads stay untouched.
             </p>
           </div>
         </div>

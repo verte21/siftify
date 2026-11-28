@@ -80,7 +80,7 @@ struct FlowCustomizeOverlay: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.56)
+            Color.black.opacity(0.70)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -128,6 +128,10 @@ struct FlowCustomizeOverlay: View {
                 }
             }
             .frame(width: 670)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(Color(red: 0.055, green: 0.075, blue: 0.14).opacity(0.92))
+            )
             .glassSurface(
                 cornerRadius: 26,
                 tint: isDropTargeted ? Color(red: 0.16, green: 0.84, blue: 0.72) : Color(red: 0.34, green: 0.50, blue: 0.98),

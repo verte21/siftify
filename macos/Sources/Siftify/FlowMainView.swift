@@ -1109,6 +1109,9 @@ struct FlowScanningStageView: View {
     @Bindable var store: FlowStore
 
     private var progressFraction: Double {
+        if let override = store.smoothScanProgressOverride {
+            return min(1.0, max(0.04, override))
+        }
         guard store.scanProgressTotal > 0 else { return 0.05 }
         return min(1.0, max(0.04, Double(store.scanProgressCurrent) / Double(store.scanProgressTotal)))
     }
@@ -1140,7 +1143,12 @@ struct FlowScanningStageView: View {
                     .frame(width: 132, height: 132)
                     .rotationEffect(.degrees(-90))
                     .shadow(color: Color(red: 0.20, green: 0.82, blue: 0.94).opacity(0.45), radius: 10)
-                    .animation(.spring(response: 0.45, dampingFraction: 0.82), value: progressFraction)
+                    .animation(
+                        store.smoothScanProgressOverride == nil
+                            ? .spring(response: 0.45, dampingFraction: 0.82)
+                            : nil,
+                        value: progressFraction
+                    )
 
                 VStack(spacing: 2) {
                     Text("\(store.scanProgressCurrent) / \(store.scanProgressTotal)")
@@ -1845,59 +1853,156 @@ struct FolderStackGlassCard: View {
 struct FlowCompletedStageView: View {
     @Bindable var store: FlowStore
     let summary: CompletionSummary
-    @State private var sealBounce: Bool = false
+    @State private var startTime: TimeInterval = Date().timeIntervalSinceReferenceDate
+    @State private var isAnimationDone: Bool = false
+
+    private static func dampedSpringScale(
+        elapsed: Double,
+        delay: Double,
+        stiffness: Double,
+        damping: Double,
+        startScale: CGFloat
+    ) -> CGFloat {
+        let dt = elapsed - delay
+        guard dt > 0 else { return startScale }
+        let decay = exp(-damping * stiffness * dt)
+        let osc = cos(stiffness * sqrt(max(0.05, 1.0 - damping * damping)) * dt)
+        return 1.0 - (1.0 - startScale) * CGFloat(decay * osc)
+    }
+
+    private func chipRevealState(index: Int, elapsed: Double) -> (scale: CGFloat, offsetY: CGFloat, opacity: Double) {
+        let delay = 0.52 + Double(index) * 0.036
+        let dt = elapsed - delay
+        guard dt > 0 else { return (0.92, 8.0, 0.0) }
+        let scale = Self.dampedSpringScale(elapsed: elapsed, delay: delay, stiffness: 15.0, damping: 0.76, startScale: 0.92)
+        let p = min(1.0, dt / 0.24)
+        let eased = 1.0 - pow(1.0 - p, 3.0)
+        return (scale, CGFloat((1.0 - eased) * 8.0), min(1.0, dt / 0.18))
+    }
+
+    private func triggerReplay() {
+        startTime = Date().timeIntervalSinceReferenceDate
+        isAnimationDone = false
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
+    }
 
     var body: some View {
-        ZStack {
-            CelebrationBurstView()
+        Group {
+            if let override = store.celebrationElapsedOverride {
+                completedScene(elapsed: max(0, override))
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isAnimationDone)) { timeline in
+                    let elapsed = isAnimationDone
+                        ? 3.0
+                        : max(0, timeline.date.timeIntervalSinceReferenceDate - startTime)
+                    completedScene(elapsed: elapsed)
+                }
+            }
+        }
+        .onAppear {
+            startTime = Date().timeIntervalSinceReferenceDate
+            isAnimationDone = false
+        }
+        .task(id: startTime) {
+            guard store.celebrationElapsedOverride == nil else { return }
+            try? await Task.sleep(nanoseconds: 2_350_000_000)
+            isAnimationDone = true
+        }
+    }
 
-            VStack(spacing: 22) {
-                ZStack {
-                    Circle()
-                        .fill(Color(red: 0.16, green: 0.84, blue: 0.56).opacity(0.20))
-                        .frame(width: 92, height: 92)
+    private func completedScene(elapsed: Double) -> some View {
+        let cardScale = Self.dampedSpringScale(elapsed: elapsed, delay: 0.0, stiffness: 14.0, damping: 0.78, startScale: 0.95)
+        let countProgress = min(1.0, max(0.0, (elapsed - 0.12) / 0.52))
+        let shownMovedCount = max(1, Int((Double(summary.movedCount) * countProgress).rounded()))
 
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.14, green: 0.82, blue: 0.54),
-                                    Color(red: 0.12, green: 0.68, blue: 0.76)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
+        return ZStack {
+            // Soft ambient emerald-teal aura behind the card
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.14, green: 0.88, blue: 0.64).opacity(0.22),
+                            Color(red: 0.20, green: 0.74, blue: 0.94).opacity(0.09),
+                            Color.clear
+                        ],
+                        center: .center,
+                        startRadius: 12,
+                        endRadius: 300
+                    )
+                )
+                .frame(width: 580, height: 580)
+                .offset(y: -44)
+                .allowsHitTesting(false)
+
+            VStack(spacing: 18) {
+                // Chaos -> Order Hero: scattered file icons glide & tuck neatly into a frosted Liquid Glass folder pocket
+                Button {
+                    triggerReplay()
+                } label: {
+                    MagneticFolderTuckHeroView(
+                        filePaths: summary.sampleMovedPaths,
+                        elapsed: elapsed
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Click folder to replay animation")
+
+                VStack(spacing: 9) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.fill.badge.checkmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.32, green: 0.94, blue: 0.74))
+                        Text("ALL IN PLACE · 100% ON-DEVICE")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .tracking(0.8)
+                            .foregroundStyle(Color(red: 0.48, green: 0.96, blue: 0.80))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(red: 0.16, green: 0.86, blue: 0.60).opacity(0.14))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color(red: 0.28, green: 0.92, blue: 0.70).opacity(0.36), lineWidth: 0.9)
                             )
+                    )
+
+                    Text("\(summary.rootFolderName) is neatly organized.")
+                        .font(.system(size: 26.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+
+                    HStack(spacing: 8) {
+                        completionStatPill(
+                            icon: "checkmark.circle.fill",
+                            text: "\(shownMovedCount) file\(summary.movedCount == 1 ? "" : "s") tucked away",
+                            tint: Color(red: 0.22, green: 0.92, blue: 0.64)
                         )
-                        .frame(width: 68, height: 68)
-                        .shadow(color: Color(red: 0.14, green: 0.82, blue: 0.54).opacity(0.5), radius: 16)
-
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(.white)
-                        .symbolEffect(.bounce, value: sealBounce)
+                        completionStatPill(
+                            icon: "folder.fill",
+                            text: "\(summary.folders.count) neat folder\(summary.folders.count == 1 ? "" : "s")",
+                            tint: Color(red: 0.30, green: 0.84, blue: 0.98)
+                        )
+                        if summary.untouchedCount > 0 {
+                            completionStatPill(
+                                icon: "shield.checkered",
+                                text: "\(summary.untouchedCount) kept safe in place",
+                                tint: Color(red: 0.64, green: 0.76, blue: 0.98)
+                            )
+                        }
+                    }
+                    .padding(.top, 2)
                 }
 
-                VStack(spacing: 7) {
-                    Text("\(summary.rootFolderName) is all sorted!")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-
-                    let untouchedSuffix = summary.untouchedCount > 0
-                        ? " · \(summary.untouchedCount) unsure file\(summary.untouchedCount == 1 ? "" : "s") left safely untouched"
-                        : ""
-                    Text("Organized \(summary.movedCount) file\(summary.movedCount == 1 ? "" : "s") into \(summary.folders.count) neat folder\(summary.folders.count == 1 ? "" : "s")\(untouchedSuffix).")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .multilineTextAlignment(.center)
-                }
-
-                // Clickable Destination Folder Chips (wrapped cleanly across rows, with vertical scroll fallback)
                 ViewThatFits(in: .vertical) {
-                    completedFoldersWrapGrid
+                    completedFoldersWrapGrid(elapsed: elapsed)
                         .frame(maxWidth: .infinity)
 
                     ScrollView(.vertical, showsIndicators: true) {
-                        completedFoldersWrapGrid
+                        completedFoldersWrapGrid(elapsed: elapsed)
                             .frame(maxWidth: .infinity)
                             .padding(.trailing, 4)
                     }
@@ -1919,8 +2024,8 @@ struct FlowCompletedStageView: View {
                     }
                     .buttonStyle(
                         GlowActionButtonStyle(
-                            accent: Color(red: 0.14, green: 0.76, blue: 0.52),
-                            secondaryAccent: Color(red: 0.14, green: 0.68, blue: 0.76)
+                            accent: Color(red: 0.14, green: 0.78, blue: 0.54),
+                            secondaryAccent: Color(red: 0.14, green: 0.70, blue: 0.78)
                         )
                     )
 
@@ -1954,30 +2059,54 @@ struct FlowCompletedStageView: View {
                 }
                 .padding(.top, 4)
             }
-            .padding(.horizontal, 40)
-            .padding(.vertical, 36)
-            .frame(maxWidth: 680)
+            .padding(.horizontal, 38)
+            .padding(.vertical, 30)
+            .frame(maxWidth: 690)
+            .overlay {
+                CalmLiquidGlassRippleView(elapsed: elapsed)
+                    .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+            }
             .glassSurface(
                 cornerRadius: 30,
-                tint: Color(red: 0.14, green: 0.80, blue: 0.58),
-                tintOpacity: 0.05,
-                borderOpacity: 0.36,
+                tint: Color(red: 0.14, green: 0.84, blue: 0.60),
+                tintOpacity: 0.055,
+                borderOpacity: 0.38,
                 isHighlighted: true
             )
+            .scaleEffect(cardScale)
             .padding(24)
-        }
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                sealBounce.toggle()
-            }
         }
     }
 
-    private var completedFoldersWrapGrid: some View {
+    private func completionStatPill(icon: String, text: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(tint.opacity(0.11))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(tint.opacity(0.28), lineWidth: 0.8)
+                )
+        )
+    }
+
+    private func completedFoldersWrapGrid(elapsed: Double) -> some View {
         FlowWrapLayout(horizontalSpacing: 8, verticalSpacing: 8, rowAlignment: .center) {
-            ForEach(summary.folders) { folder in
+            ForEach(Array(summary.folders.enumerated()), id: \.element.id) { index, folder in
                 let color = store.tagRule(for: folder.tagKey).map { TagPalette.forTag($0).swiftUIColor }
                     ?? Color(red: 0.24, green: 0.82, blue: 0.68)
+                let reveal = chipRevealState(index: index, elapsed: elapsed)
                 Button {
                     NSWorkspace.shared.open(folder.folderURL)
                 } label: {
@@ -2002,6 +2131,9 @@ struct FlowCompletedStageView: View {
                     .glassSurface(cornerRadius: 999, tint: color, tintOpacity: 0.06, borderOpacity: 0.28)
                 }
                 .buttonStyle(.plain)
+                .scaleEffect(reveal.scale)
+                .offset(y: reveal.offsetY)
+                .opacity(reveal.opacity)
                 .help("Open \(folder.relPath) in Finder")
             }
         }

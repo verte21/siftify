@@ -9,6 +9,7 @@
     "build:swift": "mkdir -p bin && swiftc -O -parse-as-library macos/Sources/SiftifyCore/HardwareRuntimeProfile.swift macos/Sources/SiftifyCore/FileXRayModels.swift macos/Sources/SiftifyCore/ZipArchiveReader.swift macos/Sources/SiftifyCore/FileXRayExtractor.swift swift/FileXRay.swift -o bin/file-xray",
     "build:app": "bash scripts/build-app.sh",
     "build:dmg": "bash scripts/build-dmg.sh",
+    "screenshots": "bash scripts/make-screenshots.sh",
     "site": "open docs/index.html",
     "app": "bash scripts/build-app.sh && (pkill -x Siftify && while pgrep -x Siftify >/dev/null; do :; done || true) && open build/Siftify.app",
     "flow": "bun run app",

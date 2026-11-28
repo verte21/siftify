@@ -123,6 +123,7 @@ struct CompletionSummary: Equatable {
     let rootFolderName: String
     let rootFolderURL: URL
     let folders: [OrganizedFolderCount]
+    var sampleMovedPaths: [String] = []
 }
 
 enum FlowStage: Equatable {
@@ -207,6 +208,8 @@ final class FlowStore {
     var isScanning: Bool = false
     var scanProgressCurrent: Int = 0
     var scanProgressTotal: Int = 0
+    var smoothScanProgressOverride: Double? = nil
+    var celebrationElapsedOverride: Double? = nil
     var currentScanningFilename: String = ""
     var currentScanningClue: String = ""
     var currentScanningPath: String = ""
@@ -1664,10 +1667,16 @@ final class FlowStore {
             untouchedCount: max(0, items.count - moveRecords.count),
             rootFolderName: folderURL.lastPathComponent,
             rootFolderURL: folderURL,
-            folders: organizedFolders
+            folders: organizedFolders,
+            sampleMovedPaths: Array(moveRecords.prefix(5).map(\.to))
         )
 
-        withAnimation(.spring(response: 0.56, dampingFraction: 0.80)) {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58) {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        }
+
+        withAnimation(.spring(response: 0.52, dampingFraction: 0.74)) {
             inspectorTarget = nil
             items = []
             lastUndoBatch = batch

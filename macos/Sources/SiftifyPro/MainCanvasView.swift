@@ -448,6 +448,8 @@ struct MainCanvasView: View {
                     Text("· Avg \(store.averageLatencyMs) ms/file")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Spacer()
@@ -529,6 +531,8 @@ struct MainCanvasView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4.5)
                 .background(
@@ -601,10 +605,14 @@ struct FileResultRow: View {
                     Text(item.xray.formattedSize)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
                     ForEach(item.xray.signalBadges.prefix(2), id: \.self) { badge in
                         Text(badge)
                             .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 5.5)
                             .padding(.vertical, 1)
                             .background(

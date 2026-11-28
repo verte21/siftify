@@ -53,7 +53,7 @@ struct FlowStackDetailOverlay: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.52)
+            Color.black.opacity(0.68)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -132,6 +132,10 @@ struct FlowStackDetailOverlay: View {
                 .padding(.vertical, 14)
             }
             .frame(width: 660)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(Color(red: 0.055, green: 0.075, blue: 0.14).opacity(0.90))
+            )
             .glassSurface(
                 cornerRadius: 26,
                 tint: accentColor,
